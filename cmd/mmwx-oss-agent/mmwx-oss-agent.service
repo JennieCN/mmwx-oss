@@ -1,0 +1,17 @@
+# mmwx-oss 开源探针客户端 systemd 服务单元模板
+# 安装位置建议：/etc/systemd/system/mmwx-oss-agent.service
+# 配置文件位置：/etc/mmwx-oss/agent.json
+
+[Unit]
+Description=mmwx-oss 远程节点探针客户端
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mmwx-oss-agent --config /etc/mmwx-oss/agent.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
