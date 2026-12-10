@@ -189,11 +189,31 @@ func (s *Server) unregisterConn(conn *AgentConn) {
 	if !conn.IsAuthenticated() {
 		return
 	}
+	removed := false
 	s.connsMu.Lock()
 	if cur, ok := s.conns[conn.ServerID]; ok && cur == conn {
 		delete(s.conns, conn.ServerID)
+		removed = true
 	}
 	s.connsMu.Unlock()
+
+	// 仅当断开的是当前登记的已认证连接时，才将数据库状态置为 offline 并记录 offline_since；
+	// 匿名连接与已被同 IP 新连接替换的旧连接不写库。
+	if !removed || s.db == nil || conn.ServerID <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE remote_servers
+		SET status = 'offline',
+		    offline_since = CURRENT_TIMESTAMP,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = ?`,
+		conn.ServerID,
+	); err != nil {
+		log.Printf("[Remote WS] 断线更新 remote_servers 为 offline 失败 (server_id=%d): %v", conn.ServerID, err)
+	}
 }
 
 func (s *Server) getConn(serverID int64) (*AgentConn, bool) {

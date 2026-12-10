@@ -1,9 +1,10 @@
 /**
  * MMWX OSS 控制台 - Xray 服务器、负载均衡与观测配置页（F3 + G1 长尾全量接入）
  *
- * 已接 op（含 remote_servers.go 3 个 + xray_servers_longtail.go 全部 54 个）：
+ * 已接 op（含 remote_servers.go 3 个 + OSS 扩展 1 个 + xray_servers_longtail.go 全部 54 个）：
  * - 83fee8305aac12a4 (scope:'admin') : Xray 服务器总览列表
  * - 346f38df6f9e8235 (scope:'admin') : 远端服务器与出站列表
+ * - 9b1c0de01a2b3c4d (scope:'admin') : 新增远端服务器并一次性签发探针凭据（OSS 扩展 op）
  * - b77e068735dae538 (scope:'admin') : 编辑远端服务器信息
  * - a809bbb17af94ee3 (scope:'admin') : 删除远端服务器
  * - 77b5a7f1ab810bf8 (scope:'admin') : 服务器启停/重启动作
@@ -115,6 +116,8 @@ export {
 export const XRAY_OPS = {
   OVERVIEW: '83fee8305aac12a4',
   REMOTE_LIST: '346f38df6f9e8235',
+  // OSS 扩展 op（不属于原版 674 表面）：新增远程服务器并一次性签发探针凭据
+  CREATE_SERVER: '9b1c0de01a2b3c4d',
   UPDATE_SERVER: 'b77e068735dae538',
   DELETE_SERVER: 'a809bbb17af94ee3',
   SERVER_ACTION: '77b5a7f1ab810bf8',
@@ -264,6 +267,157 @@ export function render(container, ctx = {}) {
       `;
       container.querySelector('[data-action="retry"]')?.addEventListener('click', load);
     }
+  }
+
+  // 一次性展示新创建服务器的明文 token 与 agent_token（关闭后前端不再二次查询）
+  function openServerCredentialModal(data) {
+    const serverId = data?.server_id ?? '-';
+    const serverName = data?.name || '';
+    const token = data?.token || '';
+    const agentToken = data?.agent_token || '';
+    const backdrop = document.createElement('div');
+    backdrop.className = 'f3-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="f3-modal">
+        <div class="f3-modal-header">
+          <h3 class="f3-modal-title">服务器凭据（仅展示一次）</h3>
+          <button type="button" class="f3-btn f3-btn-sm" data-close>关闭</button>
+        </div>
+        <div class="f3-inline-error" style="margin-bottom:12px">
+          请立即复制保存以下凭据：<code>agent_token</code> 用于探针（mmw-agent）连接鉴权，仅在此弹窗一次性显示，关闭后前端不再提供二次查询。
+        </div>
+        <div class="f3-subtitle" style="margin-bottom:12px">
+          服务器：<strong>${escapeHtml(serverName)}</strong>（ID: #${escapeHtml(serverId)}，初始状态：pending）
+        </div>
+        <div class="f3-form-group">
+          <label class="f3-label">服务器令牌 (token)</label>
+          <div style="display:flex;gap:8px">
+            <input class="f3-input f3-mono" id="f3-created-token" readonly value="${escapeHtml(token)}" />
+            <button type="button" class="f3-btn f3-btn-sm" data-copy-target="f3-created-token">复制</button>
+          </div>
+        </div>
+        <div class="f3-form-group">
+          <label class="f3-label">探针鉴权令牌 (agent_token)</label>
+          <div style="display:flex;gap:8px">
+            <input class="f3-input f3-mono" id="f3-created-agent-token" readonly value="${escapeHtml(agentToken)}" />
+            <button type="button" class="f3-btn f3-btn-sm" data-copy-target="f3-created-agent-token">复制</button>
+          </div>
+        </div>
+        <div class="f3-modal-footer">
+          <button type="button" class="f3-btn f3-btn-primary" data-close>我已保存，关闭</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const close = () => backdrop.remove();
+    backdrop.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+    backdrop.querySelectorAll('input[readonly]').forEach((inp) => {
+      inp.addEventListener('click', () => inp.select());
+    });
+    backdrop.querySelectorAll('[data-copy-target]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = backdrop.querySelector(`#${btn.getAttribute('data-copy-target')}`);
+        if (!target) return;
+        target.select();
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(target.value);
+          } else {
+            document.execCommand('copy');
+          }
+          showToast('已复制到剪贴板');
+        } catch {
+          showToast('请手动复制已全选文本', false);
+        }
+      });
+    });
+  }
+
+  // 新增远程服务器弹窗：提交调 OSS 扩展 op 9b1c0de01a2b3c4d
+  function openServerCreateModal() {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'f3-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="f3-modal">
+        <div class="f3-modal-header">
+          <h3 class="f3-modal-title">新增远程服务器</h3>
+          <button type="button" class="f3-btn f3-btn-sm" data-close>关闭</button>
+        </div>
+        <form id="f3-srv-create-form">
+          <div class="f3-form-grid">
+            <div class="f3-form-group">
+              <label class="f3-label">服务器名称 *</label>
+              <input class="f3-input" name="name" placeholder="例如 hk-edge-01" required />
+            </div>
+            <div class="f3-form-group">
+              <label class="f3-label">IP 地址</label>
+              <input class="f3-input" name="ip_address" placeholder="例如 203.0.113.10（可选）" />
+            </div>
+            <div class="f3-form-group">
+              <label class="f3-label">域名</label>
+              <input class="f3-input" name="domain" placeholder="例如 hk01.example.com（可选）" />
+            </div>
+            <div class="f3-form-group">
+              <label class="f3-label">地区</label>
+              <input class="f3-input" name="region" placeholder="例如 HK / JP（可选）" />
+            </div>
+          </div>
+          <div class="f3-form-group">
+            <label class="f3-label">备注</label>
+            <input class="f3-input" name="remark" placeholder="可选备注信息" />
+          </div>
+          <div id="f3-srv-create-err"></div>
+          <div class="f3-modal-footer">
+            <button type="button" class="f3-btn" data-close>取消</button>
+            <button type="submit" class="f3-btn f3-btn-primary">创建服务器</button>
+          </div>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const close = () => backdrop.remove();
+    backdrop.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+
+    const form = backdrop.querySelector('#f3-srv-create-form');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector('button[type="submit"]');
+      const errBox = form.querySelector('#f3-srv-create-err');
+      errBox.innerHTML = '';
+      const fd = new FormData(form);
+      const name = String(fd.get('name') || '').trim();
+      if (!name) {
+        errBox.innerHTML = '<div class="f3-inline-error">服务器名称不能为空</div>';
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = '创建中…';
+      try {
+        const res = await client.call(
+          XRAY_OPS.CREATE_SERVER,
+          {
+            name,
+            ip_address: String(fd.get('ip_address') || '').trim(),
+            domain: String(fd.get('domain') || '').trim(),
+            region: String(fd.get('region') || '').trim(),
+            remark: String(fd.get('remark') || '').trim(),
+          },
+          { scope: 'admin' },
+        );
+        close();
+        showToast('服务器已创建，请及时保存探针凭据');
+        load();
+        openServerCredentialModal(res.data || {});
+      } catch (err) {
+        const msg = handleRpcError(err);
+        errBox.innerHTML = `<div class="f3-inline-error">${escapeHtml(msg)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '创建服务器';
+      }
+    });
   }
 
   function openServerEditModal(srv) {
@@ -953,6 +1107,7 @@ export function render(container, ctx = {}) {
       <div class="f3-toolbar">
         <input class="f3-search" type="search" placeholder="搜索服务器名称 / IP / 地区…" value="${escapeHtml(searchQuery)}" />
         <div class="f3-actions">
+          <button class="f3-btn f3-btn-primary" data-action="srv-create">＋ 新增服务器</button>
           <button class="f3-btn" data-action="gen-keypair">生成 X25519 密钥对</button>
           <button class="f3-btn" data-action="global-settings">全局服务器设置</button>
           <button class="f3-btn" data-action="provider-logos">服务商 Logo</button>
@@ -1283,6 +1438,7 @@ export function render(container, ctx = {}) {
     });
 
     // Server toolbar & row events
+    container.querySelector('[data-action="srv-create"]')?.addEventListener('click', openServerCreateModal);
     container.querySelector('[data-action="gen-keypair"]')?.addEventListener('click', openKeypairModal);
     container.querySelector('[data-action="global-settings"]')?.addEventListener('click', openGlobalSettingsModal);
     container.querySelector('[data-action="provider-logos"]')?.addEventListener('click', openLogosModal);

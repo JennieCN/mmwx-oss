@@ -40,6 +40,9 @@ func RegisterRemoteServers(svc *Service, reg *rpc.Registry) {
 	reg.Register(rpc.ScopeAdmin, "c741e9abd8b844aa", svc.handleRemoteOutboundNetworkMode)
 	reg.Register(rpc.ScopeAdmin, "cf720f050e230fc9", svc.handleRemoteOutboundCreateWGTransit)
 	reg.Register(rpc.ScopeAdmin, "37c9a93e0c45e751", svc.handleRemoteOutboundDelete)
+
+	// OSS 扩展 op（不属于原版 674 表面）：新增远程服务器并一次性签发探针凭据
+	reg.Register(rpc.ScopeAdmin, "9b1c0de01a2b3c4d", svc.handleCreateRemoteServer)
 }
 
 func (s *Service) listRemoteServerRows(req *rpc.Request) ([]map[string]any, error) {
@@ -532,5 +535,67 @@ func (s *Service) handleRemoteOutboundDelete(req *rpc.Request) (any, error) {
 		"server_id":      serverID,
 		"peer_server_id": peerID,
 		"tag":            strings.TrimSpace(in.Tag),
+	}, nil
+}
+
+// handleCreateRemoteServer 为 OSS 扩展 op（9b1c0de01a2b3c4d，ScopeAdmin）：
+// 新建 remote_servers 记录（初始状态 pending）并一次性返回明文 token 与 agent_token，
+// 供手工部署的探针（mmw-agent）通过 Agent WS 协议完成鉴权上线。
+func (s *Service) handleCreateRemoteServer(req *rpc.Request) (any, error) {
+	if err := requireAdmin(req); err != nil {
+		return nil, err
+	}
+	var in struct {
+		Name      string `json:"name"`
+		IPAddress string `json:"ip_address"`
+		Domain    string `json:"domain"`
+		Region    string `json:"region"`
+		Remark    string `json:"remark"`
+	}
+	if err := decodeBody(req, &in); err != nil {
+		return nil, err
+	}
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, badRequest("服务器名称不能为空")
+	}
+	ipAddr := strings.TrimSpace(in.IPAddress)
+	domain := strings.TrimSpace(in.Domain)
+	region := strings.TrimSpace(in.Region)
+	remark := strings.TrimSpace(in.Remark)
+
+	// 复用 xray_servers_longtail.go 中的 generateRandomToken 生成明文凭据：
+	// token 前缀对齐 handleResetServerToken（mmwx_srv_），agent_token 使用 agt_ 前缀。
+	token, _, err := generateRandomToken("mmwx_srv_", 16)
+	if err != nil {
+		return nil, internalError(err)
+	}
+	agentToken, _, err := generateRandomToken("agt_", 16)
+	if err != nil {
+		return nil, internalError(err)
+	}
+
+	// 初始状态固定为 pending，待探针 WS 鉴权成功后再由 agentws handleAuth 更新为 connected；
+	// 若 token 列触发 UNIQUE 约束冲突，直接返回错误而不 panic。
+	res, err := s.Store.DB.ExecContext(reqContext(req), `
+		INSERT INTO remote_servers (name, token, agent_token, status, ip_address, domain, region, remark, sort_order)
+		VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, 0)`,
+		name, token, agentToken, ipAddr, domain, region, remark,
+	)
+	if err != nil {
+		return nil, internalError(err)
+	}
+	serverID, err := res.LastInsertId()
+	if err != nil {
+		return nil, internalError(err)
+	}
+
+	return map[string]any{
+		"success":     true,
+		"server_id":   serverID,
+		"name":        name,
+		"token":       token,
+		"agent_token": agentToken,
 	}, nil
 }

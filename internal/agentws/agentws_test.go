@@ -781,3 +781,107 @@ func TestKeyExchangeAndCoreFramesAndRPC(t *testing.T) {
 		t.Fatalf("CallAgent: %v", err)
 	}
 }
+
+// TestDisconnectPersistsOfflineAndReconnect 验证已认证断线落库 offline、未认证断线不写库以及同 token 重连恢复 connected。
+func TestDisconnectPersistsOfflineAndReconnect(t *testing.T) {
+	db := openMigratedTestDB(t)
+	seedTestServer(t, db, 1, "hk-disconnect-node", "tok-disc-1", "agt-disc-token-1")
+	seedTestServer(t, db, 2, "jp-idle-node", "tok-disc-2", "agt-disc-token-2")
+
+	srv := NewServer(db)
+	defer srv.Close()
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// 场景 1：未认证连接关闭，数据库不得写入 offline（保持 pending 且 offline_since 为空）
+	anonConn, _, err := dialTestWS(t, ts.URL, RequiredUserAgent, "10.9.0.1")
+	if err != nil {
+		t.Fatalf("匿名连接握手失败: %v", err)
+	}
+	anonConn.Close()
+	// 短暂等待异步读循环退出
+	time.Sleep(100 * time.Millisecond)
+
+	var s2Status string
+	var s2OfflineSince sql.NullString
+	if err := db.QueryRow(`SELECT status, offline_since FROM remote_servers WHERE id = 2`).Scan(&s2Status, &s2OfflineSince); err != nil {
+		t.Fatalf("查询未认证场景服务器行失败: %v", err)
+	}
+	if s2Status != "pending" || s2OfflineSince.Valid {
+		t.Fatalf("未认证连接关闭不应改写数据库，got status=%q offline_since=%+v", s2Status, s2OfflineSince)
+	}
+
+	// 场景 2：已认证连接建立 -> DB status='connected' -> 关闭连接 -> 轮询断言 DB status='offline' 且 offline_since 非空
+	c1, _, err := dialTestWS(t, ts.URL, RequiredUserAgent, "10.9.0.2")
+	if err != nil {
+		t.Fatalf("首次连接握手失败: %v", err)
+	}
+	if err := c1.sendFrame(FrameAuth, AuthPayload{Token: "agt-disc-token-1"}); err != nil {
+		t.Fatalf("发送 auth 帧失败: %v", err)
+	}
+	authFrame, err := c1.readFrame()
+	if err != nil || authFrame.Type != FrameAuthResult {
+		t.Fatalf("读取 auth_result 失败: frame=%+v err=%v", authFrame, err)
+	}
+	var authRes AuthResultPayload
+	if err := json.Unmarshal(authFrame.Payload, &authRes); err != nil || !authRes.Success {
+		t.Fatalf("期望鉴权成功，got=%+v err=%v", authRes, err)
+	}
+
+	var status string
+	var offlineSince sql.NullString
+	if err := db.QueryRow(`SELECT status, offline_since FROM remote_servers WHERE id = 1`).Scan(&status, &offlineSince); err != nil {
+		t.Fatalf("查询上线状态失败: %v", err)
+	}
+	if status != "connected" {
+		t.Fatalf("鉴权成功后期望 status='connected'，实际 %q", status)
+	}
+
+	// 关闭已认证连接，异步读循环触发 unregisterConn 落库 offline
+	c1.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := db.QueryRow(`SELECT status, offline_since FROM remote_servers WHERE id = 1`).Scan(&status, &offlineSince); err != nil {
+			t.Fatalf("轮询查询断线状态失败: %v", err)
+		}
+		if status == "offline" && offlineSince.Valid && strings.TrimSpace(offlineSince.String) != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待 2s 后仍未落库 offline: status=%q offline_since=%+v", status, offlineSince)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if srv.IsConnected(1) {
+		t.Fatalf("断线后内存中不应再认为 server 1 在线")
+	}
+
+	// 场景 3：断线落 offline 后同 token 重连，status 恢复为 'connected'
+	c2, _, err := dialTestWS(t, ts.URL, RequiredUserAgent, "10.9.0.2")
+	if err != nil {
+		t.Fatalf("重连握手失败: %v", err)
+	}
+	defer c2.Close()
+	if err := c2.sendFrame(FrameAuth, AuthPayload{Token: "agt-disc-token-1"}); err != nil {
+		t.Fatalf("重连发送 auth 帧失败: %v", err)
+	}
+	authFrame, err = c2.readFrame()
+	if err != nil || authFrame.Type != FrameAuthResult {
+		t.Fatalf("重连读取 auth_result 失败: frame=%+v err=%v", authFrame, err)
+	}
+	authRes = AuthResultPayload{}
+	if err := json.Unmarshal(authFrame.Payload, &authRes); err != nil || !authRes.Success {
+		t.Fatalf("重连期望鉴权成功，got=%+v err=%v", authRes, err)
+	}
+
+	if err := db.QueryRow(`SELECT status FROM remote_servers WHERE id = 1`).Scan(&status); err != nil {
+		t.Fatalf("查询重连状态失败: %v", err)
+	}
+	if status != "connected" {
+		t.Fatalf("重连后期望 status='connected'，实际 %q", status)
+	}
+	if !srv.IsConnected(1) {
+		t.Fatalf("重连后期望 server 1 在线")
+	}
+}
