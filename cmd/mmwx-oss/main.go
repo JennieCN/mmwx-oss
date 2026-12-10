@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -34,6 +35,17 @@ func loadTLSConfig(certPath, keyPath string) (*tls.Config, error) {
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{cert},
 	}, nil
+}
+
+// newAgentWSServer 初始化 Agent WebSocket 服务，并从数据库加载或生成持久化 Ed25519 签名私钥注入 SigningPrivKey。
+func newAgentWSServer(ctx context.Context, db *sql.DB) (*agentws.Server, error) {
+	signingPrivKey, err := agentws.LoadOrCreateSigningKey(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	wsSrv := agentws.NewServer(db)
+	wsSrv.SigningPrivKey = signingPrivKey
+	return wsSrv, nil
 }
 
 func main() {
@@ -117,7 +129,11 @@ func main() {
 	sched.Start(appCtx)
 	defer sched.Stop()
 
-	wsSrv := agentws.NewServer(store.DB)
+	wsSrv, err := newAgentWSServer(initCtx, store.DB)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentws signing key init error: %v\n", err)
+		os.Exit(1)
+	}
 	go wsSrv.StartCleanupLoop(appCtx)
 	defer wsSrv.Close()
 
