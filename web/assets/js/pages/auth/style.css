@@ -1,0 +1,311 @@
+/* MMWX OSS 控制台 - 认证模块样式（F2） */
+.f2-auth-wrap {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background:
+    radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.12), transparent 45%),
+    radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.08), transparent 45%),
+    #0f1420;
+  color: #e6e9f0;
+}
+
+.f2-card {
+  width: 100%;
+  max-width: 420px;
+  background: #161d2f;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 32px 28px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+}
+
+.f2-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-bottom: 24px;
+}
+
+.f2-brand-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 12px;
+  color: #ffffff;
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.3);
+}
+
+.f2-brand-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: #f3f5fa;
+  letter-spacing: 0.3px;
+}
+
+.f2-brand-subtitle {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #8b93a7;
+  line-height: 1.5;
+}
+
+.f2-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 22px;
+  font-size: 12px;
+  color: #8b93a7;
+}
+
+.f2-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.f2-step.is-active {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.f2-step.is-done {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.f2-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #0f1420;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  margin-bottom: 18px;
+}
+
+.f2-tab {
+  border: none;
+  background: transparent;
+  color: #8b93a7;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.f2-tab.is-active {
+  background: #232d45;
+  color: #f3f5fa;
+}
+
+.f2-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.f2-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.f2-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: #c8d0e0;
+}
+
+.f2-required {
+  color: #f87171;
+  margin-left: 3px;
+}
+
+.f2-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #0f1420;
+  color: #f3f5fa;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.f2-input:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+}
+
+.f2-input.is-invalid {
+  border-color: #f87171;
+}
+
+.f2-field-error {
+  font-size: 12px;
+  color: #f87171;
+  min-height: 16px;
+}
+
+.f2-inline-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.f2-inline-success {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.f2-btn {
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: none;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.f2-btn:hover:not(:disabled) {
+  background: #3b82f6;
+}
+
+.f2-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.f2-btn-secondary {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #c8d0e0;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.f2-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.f2-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.f2-done-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.f2-done-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.f2-fatal-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.f2-fatal-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.f2-toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 9999;
+  max-width: 340px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #1f293d;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 13px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.f2-hidden {
+  display: none !important;
+}
+
+.f2-panel-meta {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  color: #8b93a7;
+  text-align: center;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.f2-panel-meta.is-warn {
+  color: #fca5a5;
+}
+
+@media (max-width: 480px) {
+  .f2-card {
+    padding: 24px 18px;
+  }
+}

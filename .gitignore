@@ -1,0 +1,17 @@
+# Local runtime data & internal phase notes
+data/
+docs/
+
+# SQLite database files
+*.db
+*.db-wal
+*.db-shm
+
+# Build artifacts & release archives
+/mmwx-oss
+/mmwx-oss-import
+/mmwx-oss-*.zip
+
+# Logs & OS metadata
+*.log
+.DS_Store
