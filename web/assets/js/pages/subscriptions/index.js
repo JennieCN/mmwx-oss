@@ -760,7 +760,7 @@ export function render(container, ctx = {}) {
         const fd = new FormData(form);
         const fn = String(fd.get('filename') || '').trim();
         const ws = String(fd.get('write_scope') || 'admin');
-        const body = { content: String(fd.get('content') || '') };
+        const body = { params: [fn], content: String(fd.get('content') || '') };
         if (ws === 'user') {
           await callOp('667c772dc4d0f8e0', body, { scope: 'user', p: [fn], q: `file=${encodeURIComponent(fn)}` });
         } else {
@@ -1081,25 +1081,45 @@ export function render(container, ctx = {}) {
           },
         );
       }
-      if (eact === 'sync') {
-        await callOp('6007543462e36ec9', { id }, { scope: 'user', p: [id], q: `id=${id}` });
-        showToast('已同步外部订阅');
-        return loadAll();
-      }
       if (eact === 'apply') {
-        await callOp('17bd19c67a24a308', { external_subscription_id: id, node_ids: [] }, { scope: 'user' });
-        showToast('已应用同步选择');
-        return;
+        return openSimpleModal(
+          `应用外部同步选择：${es.name}`,
+          `
+            <div class="f4-field"><label>同步会话 ID (session_id)</label><input class="f4-input" name="session_id" value="${esc(String(id))}" required /></div>
+            <div class="f4-field"><label>候选节点 ID（逗号分隔）</label><input class="f4-input" name="candidate_ids" placeholder="例如 1, 2, 3" /></div>
+          `,
+          async (form, close) => {
+            const fd = new FormData(form);
+            const session_id = String(fd.get('session_id') || '').trim();
+            const candidate_ids = String(fd.get('candidate_ids') || '')
+              .split(/[\s,，]+/)
+              .map((s) => Number(s.trim()))
+              .filter((n) => Number.isInteger(n) && n > 0);
+            await callOp('17bd19c67a24a308', { session_id, candidate_ids }, { scope: 'user' });
+            showToast('已应用同步选择');
+            close();
+          },
+        );
       }
-      if (eact === 'mkpp') {
-        await callOp('158cdc3147230275', { external_subscription_id: id, name: `${es.name}-pp` }, { scope: 'user' });
-        showToast('已创建代理集合');
-        return loadAll();
-      }
-      if (eact === 'del') {
-        await callOp('50136e5d82b9c73c', { id }, { scope: 'user', p: [id], q: `id=${id}` });
-        showToast('已删除外部订阅');
-        return loadAll();
+      try {
+        if (eact === 'sync') {
+          await callOp('6007543462e36ec9', { id }, { scope: 'user', p: [id], q: `id=${id}` });
+          showToast('已同步外部订阅');
+          return loadAll();
+        }
+        if (eact === 'mkpp') {
+          await callOp('158cdc3147230275', { external_subscription_id: id, name: `${es.name}-pp` }, { scope: 'user' });
+          showToast('已创建代理集合');
+          return loadAll();
+        }
+        if (eact === 'del') {
+          if (typeof confirm === 'function' && !confirm(`确定删除外部订阅「${es.name || id}」？此操作不可撤销`)) return;
+          await callOp('50136e5d82b9c73c', { id }, { scope: 'user', p: [id], q: `id=${id}` });
+          showToast('已删除外部订阅');
+          return loadAll();
+        }
+      } catch (err) {
+        handleRpcError(err, setError);
       }
       return;
     }
@@ -1112,9 +1132,14 @@ export function render(container, ctx = {}) {
       const ppact = ppBtn.getAttribute('data-ppact');
       if (ppact === 'edit') return openProxyProviderConfigModal(pp);
       if (ppact === 'del') {
-        await callOp('3af6492e553c9d13', {}, { scope: 'user', p: [id], q: `id=${id}` });
-        showToast('已删除代理集合配置');
-        return loadAll();
+        if (typeof confirm === 'function' && !confirm(`确定删除代理集合配置「${pp.name || id}」？此操作不可撤销`)) return;
+        try {
+          await callOp('3af6492e553c9d13', null, { scope: 'user', p: [id], q: `id=${id}` });
+          showToast('已删除代理集合配置');
+          return loadAll();
+        } catch (err) {
+          handleRpcError(err, setError);
+        }
       }
       return;
     }
@@ -1126,15 +1151,20 @@ export function render(container, ctx = {}) {
       if (!cr) return;
       const cract = crBtn.getAttribute('data-cract');
       if (cract === 'edit') return openCustomRuleModal(cr);
-      if (cract === 'toggle') {
-        await callOp('ac44c508b8fd7f73', { id, enabled: !cr.enabled }, { scope: 'user', p: [id], q: `id=${id}` });
-        showToast('已切换状态');
-        return loadAll();
-      }
-      if (cract === 'del') {
-        await callOp('286718f255be55c6', { id }, { scope: 'user', p: [id], q: `id=${id}` });
-        showToast('已删除自定义规则');
-        return loadAll();
+      try {
+        if (cract === 'toggle') {
+          await callOp('ac44c508b8fd7f73', { id, enabled: !cr.enabled }, { scope: 'user', p: [id], q: `id=${id}` });
+          showToast('已切换状态');
+          return loadAll();
+        }
+        if (cract === 'del') {
+          if (typeof confirm === 'function' && !confirm(`确定删除自定义规则「${cr.name || id}」？此操作不可撤销`)) return;
+          await callOp('286718f255be55c6', { id }, { scope: 'user', p: [id], q: `id=${id}` });
+          showToast('已删除自定义规则');
+          return loadAll();
+        }
+      } catch (err) {
+        handleRpcError(err, setError);
       }
       return;
     }
@@ -1147,9 +1177,14 @@ export function render(container, ctx = {}) {
       const osact = osBtn.getAttribute('data-osact');
       if (osact === 'edit') return openOverrideScriptModal(os);
       if (osact === 'del') {
-        await callOp('6fa465304ddfb1ba', {}, { scope: 'user', p: [id], q: `id=${id}` });
-        showToast('已删除覆写脚本');
-        return loadAll();
+        if (typeof confirm === 'function' && !confirm(`确定删除覆写脚本「${os.name || id}」？此操作不可撤销`)) return;
+        try {
+          await callOp('6fa465304ddfb1ba', null, { scope: 'user', p: [id], q: `id=${id}` });
+          showToast('已删除覆写脚本');
+          return loadAll();
+        } catch (err) {
+          handleRpcError(err, setError);
+        }
       }
       return;
     }

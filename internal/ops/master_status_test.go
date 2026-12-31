@@ -72,7 +72,14 @@ func TestMasterStatusAuthAndRoundTrip(t *testing.T) {
 		t.Fatalf("remove leftover domain: %v", err)
 	}
 
-	// master-cert-status check, sync, get
+	// master-cert-status check, sync, get (including dns_providers list)
+	if _, err := callRPC(t, reg, rpc.ScopeAdmin, "def2ca7e98b054a9", adm, map[string]any{
+		"name":          "cf-test",
+		"provider_type": "cloudflare",
+		"credentials":   map[string]any{"api_token": "secret"},
+	}, nil); err != nil {
+		t.Fatalf("create dns provider: %v", err)
+	}
 	if _, err := callRPC(t, reg, rpc.ScopeAdmin, "2b4a14fd81b303f1", adm, nil, nil); err != nil {
 		t.Fatalf("check master cert status: %v", err)
 	}
@@ -85,6 +92,9 @@ func TestMasterStatusAuthAndRoundTrip(t *testing.T) {
 	}
 	if mcGet.(map[string]any)["status"] != "synced" {
 		t.Fatalf("expected status=synced, got %#v", mcGet)
+	}
+	if provs, ok := mcGet.(map[string]any)["providers"].([]map[string]any); !ok || len(provs) != 1 || provs[0]["name"] != "cf-test" {
+		t.Fatalf("expected 1 dns provider in master-cert-status, got %#v", mcGet.(map[string]any)["providers"])
 	}
 
 	// master-url PUT & GET

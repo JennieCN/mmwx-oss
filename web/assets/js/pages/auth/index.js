@@ -19,24 +19,38 @@ export function ensureAuthStyles() {
   document.head.appendChild(link);
 }
 
+function sanitizeGlobalAuthCtx(ctx = {}) {
+  const {
+    password: _password,
+    twoFactorToken: _twoFactorToken,
+    loginResult: _loginResult,
+    ...safeCtx
+  } = ctx || {};
+  return safeCtx;
+}
+
 function registerGlobalAuth(client, defaultContainer, defaultCtx = {}) {
   if (typeof window === 'undefined') return;
+  const safeCtx = sanitizeGlobalAuthCtx(defaultCtx);
   const prevOnLogin = window.__mmwxAuth && typeof window.__mmwxAuth.onLogin === 'function'
     ? window.__mmwxAuth.onLogin
     : null;
-  const onLogin = defaultCtx.onLogin || prevOnLogin || null;
+  const onLogin = safeCtx.onLogin || prevOnLogin || null;
 
   const api = {
     client: client || window.__mmwxAuth?.client || null,
     onLogin,
-    showSetup: (container, ctx) => showSetup(container || defaultContainer, { client: api.client, ...defaultCtx, ...ctx }),
-    showLogin: (container, ctx) => showLogin(container || defaultContainer, { client: api.client, ...defaultCtx, ...ctx }),
-    showTwoFA: (container, ctx) => showTwoFA(container || defaultContainer, { client: api.client, ...defaultCtx, ...ctx }),
-    resolveEntry: (c, container, ctx) => resolveEntry(c || api.client, container || defaultContainer, { ...defaultCtx, ...ctx }),
+    showSetup: (container, ctx) => showSetup(container || defaultContainer, { client: api.client, ...safeCtx, ...ctx }),
+    showLogin: (container, ctx) => showLogin(container || defaultContainer, { client: api.client, ...safeCtx, ...ctx }),
+    showTwoFA: (container, ctx) => showTwoFA(container || defaultContainer, { client: api.client, ...safeCtx, ...ctx }),
+    resolveEntry: (c, container, ctx) => resolveEntry(c || api.client, container || defaultContainer, { ...safeCtx, ...ctx }),
   };
 
   window.__mmwxAuth = api;
-  window.__mmwxShowLogin = (container, ctx) => api.showLogin(container, ctx);
+  // 若路由壳已接管登录跳转（window.__mmwxRouter 存在），禁止覆盖 router 注册的 __mmwxShowLogin
+  if (!window.__mmwxRouter || typeof window.__mmwxShowLogin !== 'function') {
+    window.__mmwxShowLogin = (container, ctx) => api.showLogin(container, ctx);
+  }
 }
 
 export function showSetup(container, ctx = {}) {
@@ -65,10 +79,11 @@ export function showTwoFA(container, ctx = {}) {
   ensureAuthStyles();
   const target = container || (typeof document !== 'undefined' ? document.getElementById('app') : null);
   if (!target) return;
-  registerGlobalAuth(ctx.client, target, ctx);
+  const safeCtx = sanitizeGlobalAuthCtx(ctx);
+  registerGlobalAuth(ctx.client, target, safeCtx);
   renderTwoFA(target, {
     ...ctx,
-    onBack: ctx.onBack || (() => showLogin(target, ctx)),
+    onBack: ctx.onBack || (() => showLogin(target, safeCtx)),
   });
 }
 

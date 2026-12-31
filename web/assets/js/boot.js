@@ -10,43 +10,36 @@ import {
   clearAuthStorage,
   resolveUserRole,
 } from './router.js';
-import { toast } from './ui.js';
+import { dismissAllModals, escapeHtml, isAuthExpiredError, toast } from './ui.js';
 
 const OP_SETUP_STATUS = '6aef8420eb880008';
 const OP_USER_OVERVIEW = '33eec771d7c4427d';
 
 const appEl = document.getElementById('app');
+let unhandledRejectionBound = false;
+let activeUnauthorizedHandler = null;
 
-async function resolveSetupState(client, authCtx, authModPromise) {
-  try {
-    const authMod = authModPromise ? await authModPromise : await import('./pages/auth/index.js');
-    if (authMod && typeof authMod.resolveEntry === 'function') {
-      // 传入离屏容器，仅复用 F2 的 ensureSession + setup-status 判定，避免覆盖已登录态视图
-      const probeContainer = typeof document !== 'undefined' ? document.createElement('div') : null;
-      const entry = await authMod.resolveEntry(client, probeContainer, authCtx);
-      if (entry && entry.view === 'setup') return true;
-      if (entry && entry.view === 'login') return false;
-    }
-  } catch {
-    // 若 F2 模块未就绪或加载失败，降级直连 setup-status
-  }
-
+async function resolveSetupState(client) {
   await client.ensureSession();
   const res = await client.call(OP_SETUP_STATUS, null, { scope: 'user' });
   return Boolean(res?.data?.needs_setup === true);
 }
 
-async function hydrateUserIfMissing(client) {
+async function hydrateAndValidateUser(client) {
   if (!client.token) return null;
   const existing = readStoredUser();
-  if (existing && existing.username) return existing;
   try {
     const res = await client.call(OP_USER_OVERVIEW, null, { scope: 'user' });
     if (res?.data && res.data.username) {
-      return writeStoredUser(res.data);
+      return writeStoredUser({
+        ...(existing || {}),
+        username: res.data.username,
+        role: res.data.role || (res.data.is_admin ? 'admin' : 'user'),
+        is_admin: res.data.role === 'admin' || res.data.is_admin === true,
+      });
     }
   } catch (err) {
-    if (err && err.httpStatus === 401) {
+    if (isAuthExpiredError(err)) {
       clearAuthStorage(client);
       return null;
     }
@@ -58,6 +51,22 @@ async function boot() {
   const client = installClientRecovery(new MMClient());
   let needsSetup = false;
   let router = null;
+  let lastUnauthorizedAt = 0;
+
+  const handleUnauthorized = (err) => {
+    if (err && !isAuthExpiredError(err)) return;
+    dismissAllModals();
+    const hadToken = Boolean(client.token);
+    clearAuthStorage(client);
+    const now = Date.now();
+    if (hadToken && now - lastUnauthorizedAt > 1500) {
+      lastUnauthorizedAt = now;
+      toast('登录已过期，请重新登录', 'warning');
+    }
+    if (router) {
+      router.navigate('#/login');
+    }
+  };
 
   const onAuthLogin = (loginData) => {
     const user = writeStoredUser(loginData);
@@ -77,12 +86,10 @@ async function boot() {
   };
 
   try {
-    // 与安全通道握手并行预加载认证模块，缩短首屏串行等待链
-    const authModPromise = import('./pages/auth/index.js').catch(() => null);
     await client.ensureSession();
-    needsSetup = await resolveSetupState(client, { onLogin: onAuthLogin, onComplete: onAuthComplete }, authModPromise);
+    needsSetup = await resolveSetupState(client);
     if (!needsSetup) {
-      await hydrateUserIfMissing(client);
+      await hydrateAndValidateUser(client);
     }
 
     router = createRouter({
@@ -91,11 +98,23 @@ async function boot() {
       getNeedsSetup: () => needsSetup,
       onAuthLogin,
       onAuthComplete,
+      onUnauthorized: handleUnauthorized,
     });
 
     if (typeof window !== 'undefined') {
-      window.__mmwxShowLogin = () => router.navigate('#/login');
+      activeUnauthorizedHandler = handleUnauthorized;
       window.__mmwxRouter = router;
+      window.__mmwxShowLogin = () => handleUnauthorized();
+      if (!unhandledRejectionBound) {
+        unhandledRejectionBound = true;
+        window.addEventListener('unhandledrejection', (event) => {
+          const err = event?.reason;
+          if (isAuthExpiredError(err) && typeof activeUnauthorizedHandler === 'function') {
+            event.preventDefault();
+            activeUnauthorizedHandler(err);
+          }
+        });
+      }
     }
 
     await router.start();
@@ -103,7 +122,7 @@ async function boot() {
     const msg = String(err && err.message ? err.message : err);
     appEl.innerHTML = `
       <div class="boot-loading" style="flex-direction:column;gap:12px;color:#fca5a5;">
-        <div>控制台初始化失败：${msg.replace(/</g, '&lt;')}</div>
+        <div>控制台初始化失败：${escapeHtml(msg)}</div>
         <button type="button" class="ui-btn ui-btn-sm" id="mmwx-boot-retry">重试</button>
       </div>
     `;

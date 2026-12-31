@@ -234,26 +234,35 @@ export function render(container, ctx = {}) {
     });
   }
 
+  let loadSeq = 0;
+
   async function loadCurrentTab() {
     if (!client) {
       bodyEl.replaceChildren(emptyState('未连接 RPC 客户端'));
       return;
     }
+    const seq = ++loadSeq;
+    const tab = state.tab;
     state.error = '';
     bodyEl.replaceChildren(skeleton(5));
     try {
-      if (state.tab === 'federation') {
+      if (tab === 'federation') {
         const res = await client.call(OPS.LIST_FED_PACKAGES);
+        if (seq !== loadSeq) return;
         state.fedPackages = res?.packages || res?.federated_packages || [];
-      } else if (state.tab === 'remote_servers') {
+      } else if (tab === 'remote_servers') {
         const res = await client.call(OPS.LIST_REMOTE_WITH_OUTBOUNDS);
+        if (seq !== loadSeq) return;
         state.remoteServers = res?.servers || [];
-      } else if (state.tab === 'external_subs') {
+      } else if (tab === 'external_subs') {
         const res = await client.call(OPS.LIST_EXT_SUBS, null, { scope: 'user' });
+        if (seq !== loadSeq) return;
         state.extSubs = res?.external_subscriptions || [];
       }
+      if (seq !== loadSeq) return;
       renderBody();
     } catch (err) {
+      if (seq !== loadSeq) return;
       handleErr(err);
       bodyEl.replaceChildren(errorState(state.error, loadCurrentTab));
     }
@@ -585,12 +594,12 @@ export function render(container, ctx = {}) {
           else if (act === 'batch-sync') await client.call(OPS.BATCH_REMOTE_DEL_SYNC, { ids });
           else if (act === 'timeout') await client.call(OPS.CONFIG_REMOTE_TIMEOUT, { server_id: sid, use: true, timeout: auxNum });
           else if (act === 'provider') await client.call(OPS.UPDATE_REMOTE_PROVIDER, { id: sid, name: auxStr, auto: true });
-          else if (act === 'ob-tag') await client.call(OPS.MANAGE_OUTBOUND_TAG, { action: 'check', tag: auxStr }, { p: [sid] });
-          else if (act === 'ob-lic') await client.call(OPS.OUTBOUND_SET_LICENSE, { license: auxStr }, { p: [sid] });
-          else if (act === 'ob-ref') await client.call(OPS.OUTBOUND_REFRESH, {}, { p: [sid] });
-          else if (act === 'ob-net') await client.call(OPS.OUTBOUND_NETWORK_MODE, { network_mode: auxStr || 'auto', outer_family: 'ipv4' }, { p: [sid] });
-          else if (act === 'ob-wg') await client.call(OPS.OUTBOUND_CREATE_WG, { peer_server_id: auxNum, address_family: 'ipv4' }, { p: [sid] });
-          else if (act === 'ob-del') await client.call(OPS.OUTBOUND_DELETE, { action: 'delete', tag: auxStr }, { p: [sid, auxNum] });
+          else if (act === 'ob-tag') await client.call(OPS.MANAGE_OUTBOUND_TAG, { params: [sid], action: 'check', tag: auxStr }, { p: [sid], q: { server_id: String(sid) } });
+          else if (act === 'ob-lic') await client.call(OPS.OUTBOUND_SET_LICENSE, { params: [sid], license: auxStr }, { p: [sid], q: { server_id: String(sid) } });
+          else if (act === 'ob-ref') await client.call(OPS.OUTBOUND_REFRESH, null, { p: [sid], q: { server_id: String(sid) } });
+          else if (act === 'ob-net') await client.call(OPS.OUTBOUND_NETWORK_MODE, { params: [sid], network_mode: auxStr || 'auto', outer_family: 'ipv4' }, { p: [sid], q: { server_id: String(sid) } });
+          else if (act === 'ob-wg') await client.call(OPS.OUTBOUND_CREATE_WG, { params: [sid], peer_server_id: auxNum, address_family: 'ipv4' }, { p: [sid], q: { server_id: String(sid) } });
+          else if (act === 'ob-del') await client.call(OPS.OUTBOUND_DELETE, { params: [sid, auxNum], action: 'delete', tag: auxStr }, { p: [sid, auxNum], q: { server_id: String(sid), peer_server_id: String(auxNum) } });
           notify(`操作 ${act} 已执行`, 'success');
         } catch (err) {
           handleErr(err);

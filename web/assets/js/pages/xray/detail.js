@@ -757,13 +757,18 @@ export function openServerDetailModal(srv, { client, ops, onUpdated }) {
     });
   }
 
+  let drawSeq = 0;
+
   async function drawBody() {
+    const seq = ++drawSeq;
+    const tab = activeTab;
     bodyEl.innerHTML = '<div class="f3-skeleton"><div class="f3-skeleton-bar"></div><div class="f3-skeleton-bar"></div></div>';
-    await loadTabData(activeTab);
-    if (activeTab === 'guard') bodyEl.innerHTML = renderGuardTab();
-    else if (activeTab === 'config') bodyEl.innerHTML = renderConfigTab();
-    else if (activeTab === 'routing') bodyEl.innerHTML = renderRoutingTab();
-    else if (activeTab === 'sites') bodyEl.innerHTML = renderSitesTab();
+    await loadTabData(tab);
+    if (seq !== drawSeq) return;
+    if (tab === 'guard') bodyEl.innerHTML = renderGuardTab();
+    else if (tab === 'config') bodyEl.innerHTML = renderConfigTab();
+    else if (tab === 'routing') bodyEl.innerHTML = renderRoutingTab();
+    else if (tab === 'sites') bodyEl.innerHTML = renderSitesTab();
     else bodyEl.innerHTML = renderTokensTab();
     bindTabEvents();
   }

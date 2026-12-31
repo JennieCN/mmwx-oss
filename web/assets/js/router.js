@@ -1,7 +1,8 @@
 // router.js —— MMWX OSS 控制台 Hash 路由与权限守卫（F5）
 
 import { renderShell } from './pages/shell/layout.js';
-import { toast } from './ui.js';
+import { resetClientSession } from './rpc-recovery.js';
+import { dismissAllModals, isAuthExpiredError, toast } from './ui.js';
 
 export const USER_STORAGE_KEY = 'mmwx_user';
 export const TOKEN_STORAGE_KEY = 'mmwx_token';
@@ -247,11 +248,13 @@ export function readStoredUser() {
 
 export function writeStoredUser(data) {
   if (typeof localStorage === 'undefined' || !data || typeof data !== 'object') return null;
-  const role = data.role || (data.is_admin ? 'admin' : 'user');
+  const existing = readStoredUser() || {};
+  const role = data.role || (data.is_admin ? 'admin' : existing.role || 'user');
   const userObj = {
-    username: data.username || '',
-    nickname: data.nickname || '',
-    email: data.email || '',
+    username: data.username ?? existing.username ?? '',
+    nickname: data.nickname ?? existing.nickname ?? '',
+    email: data.email ?? existing.email ?? '',
+    avatar_url: data.avatar_url ?? existing.avatar_url ?? '',
     role,
     is_admin: role === 'admin' || data.is_admin === true,
   };
@@ -302,7 +305,7 @@ function renderModuleFallback(container, route, err) {
   container.appendChild(card);
 }
 
-export function createRouter({ appEl, client, getNeedsSetup, onAuthLogin, onAuthComplete }) {
+export function createRouter({ appEl, client, getNeedsSetup, onAuthLogin, onAuthComplete, onUnauthorized }) {
   let shellHandle = null;
   let currentHash = '';
   let renderSeq = 0;
@@ -314,6 +317,18 @@ export function createRouter({ appEl, client, getNeedsSetup, onAuthLogin, onAuth
     } else {
       handleHashChange();
     }
+  }
+
+  function handleUnauthorized(err) {
+    if (err && !isAuthExpiredError(err)) return;
+    if (typeof onUnauthorized === 'function') {
+      onUnauthorized(err);
+      return;
+    }
+    dismissAllModals();
+    clearAuthStorage(client);
+    toast('登录已过期，请重新登录', 'warning');
+    navigate('#/login');
   }
 
   async function renderAuthRoute(route, seq) {
@@ -348,7 +363,9 @@ export function createRouter({ appEl, client, getNeedsSetup, onAuthLogin, onAuth
         pageTitle: route.title,
         onRefresh: () => handleHashChange(),
         onLogout: () => {
+          dismissAllModals();
           clearAuthStorage(client);
+          resetClientSession(client);
           toast('已退出登录', 'info');
           navigate('#/login');
         },
@@ -377,13 +394,13 @@ export function createRouter({ appEl, client, getNeedsSetup, onAuthLogin, onAuth
         route,
         navigate,
         refresh: () => handleHashChange(),
+        onLogin: () => handleUnauthorized(),
+        onUnauthorized: (err) => handleUnauthorized(err),
       });
     } catch (err) {
       if (seq !== renderSeq) return;
-      if (err && err.httpStatus === 401) {
-        clearAuthStorage(client);
-        toast('登录已过期，请重新登录', 'warning');
-        navigate('#/login');
+      if (isAuthExpiredError(err)) {
+        handleUnauthorized(err);
         return;
       }
       renderModuleFallback(container, route, err);
@@ -391,6 +408,7 @@ export function createRouter({ appEl, client, getNeedsSetup, onAuthLogin, onAuth
   }
 
   async function handleHashChange() {
+    dismissAllModals();
     const seq = ++renderSeq;
     const rawHash = window.location.hash;
     const user = readStoredUser();

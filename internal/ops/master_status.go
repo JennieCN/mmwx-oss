@@ -213,6 +213,27 @@ func (s *Service) handleGetMasterCertStatus(req *rpc.Request) (any, error) {
 		return nil, internalError(err)
 	}
 
+	providers := make([]map[string]any, 0)
+	if pRows, pErr := s.Store.DB.QueryContext(reqContext(req), `
+		SELECT id, name, provider_type, created_at, updated_at
+		FROM dns_providers
+		ORDER BY id ASC`); pErr == nil {
+		defer pRows.Close()
+		for pRows.Next() {
+			var pid int64
+			var pname, ptype, createdAt, updatedAt string
+			if scanErr := pRows.Scan(&pid, &pname, &ptype, &createdAt, &updatedAt); scanErr == nil {
+				providers = append(providers, map[string]any{
+					"id":            pid,
+					"name":          pname,
+					"provider_type": ptype,
+					"created_at":    createdAt,
+					"updated_at":    updatedAt,
+				})
+			}
+		}
+	}
+
 	out, err := s.getSystemSettingMap(req, "master_cert_status", map[string]any{
 		"status": "ok",
 	})
@@ -220,7 +241,7 @@ func (s *Service) handleGetMasterCertStatus(req *rpc.Request) (any, error) {
 		return nil, err
 	}
 	out["certificates"] = certs
-	out["providers"] = []any{}
+	out["providers"] = providers
 	return out, nil
 }
 

@@ -76,10 +76,10 @@ export function renderTwoFA(container, ctx = {}) {
     client,
     twoFactorToken = '',
     username = '',
-    password = '',
     onLogin,
     onBack,
   } = ctx;
+  let pendingPassword = ctx.password || '';
 
   let mode = 'code'; // 'code' | 'recovery'
 
@@ -93,7 +93,7 @@ export function renderTwoFA(container, ctx = {}) {
             </svg>
           </div>
           <h1 class="f2-brand-title">两步验证</h1>
-          <p class="f2-brand-subtitle">${username ? `账号 ${username} 已开启两步验证` : '请输入身份验证器验证码或备用恢复码'}</p>
+          <p class="f2-brand-subtitle" data-role="twofa-subtitle"></p>
         </div>
 
         <div class="f2-tabs" role="tablist">
@@ -126,6 +126,12 @@ export function renderTwoFA(container, ctx = {}) {
     </div>
   `;
 
+  const subtitleEl = container.querySelector('[data-role="twofa-subtitle"]');
+  if (subtitleEl) {
+    subtitleEl.textContent = username
+      ? `账号 ${username} 已开启两步验证`
+      : '请输入身份验证器验证码或备用恢复码';
+  }
   const form = container.querySelector('[data-role="twofa-form"]');
   const tabs = container.querySelectorAll('.f2-tab');
   const codeField = container.querySelector('[data-role="code-field"]');
@@ -165,10 +171,12 @@ export function renderTwoFA(container, ctx = {}) {
   });
 
   backBtn.addEventListener('click', () => {
+    pendingPassword = '';
     if (typeof onBack === 'function') {
       onBack();
     } else if (typeof window !== 'undefined' && window.__mmwxAuth?.showLogin) {
-      window.__mmwxAuth.showLogin(container, ctx);
+      const { password: _p, twoFactorToken: _t, loginResult: _lr, ...safeCtx } = ctx;
+      window.__mmwxAuth.showLogin(container, safeCtx);
     }
   });
 
@@ -180,7 +188,7 @@ export function renderTwoFA(container, ctx = {}) {
     let payload = {
       two_factor_token: twoFactorToken,
       ...(username ? { username } : {}),
-      ...(password ? { password } : {}),
+      ...(pendingPassword ? { password: pendingPassword } : {}),
     };
 
     if (mode === 'code') {
@@ -223,7 +231,12 @@ export function renderTwoFA(container, ctx = {}) {
       const data = res.data || {};
       if (data.token) {
         client.token = data.token;
+      } else if (!client.token) {
+        formErrorEl.textContent = '两步验证未返回有效会话令牌，请重新登录';
+        formErrorEl.classList.remove('f2-hidden');
+        return;
       }
+      pendingPassword = '';
       const merged = { ...(ctx.loginResult || {}), ...data };
       if (typeof onLogin === 'function') {
         onLogin(merged);

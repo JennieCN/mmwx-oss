@@ -574,6 +574,10 @@ export function render(container, ctx = {}) {
   }
 
   function openSingleLimitsModal(user) {
+    const existingTrafficGb =
+      user.traffic_limit_override != null && Number(user.traffic_limit_override) > 0
+        ? (Number(user.traffic_limit_override) / (1024 * 1024 * 1024)).toFixed(2).replace(/\.00$/, '')
+        : '';
     openModal(
       `单项限额覆盖：${user.username}`,
       `
@@ -584,7 +588,7 @@ export function render(container, ctx = {}) {
           </div>
           <div class="f4-field">
             <label>流量覆盖 (GB，留空清除)</label>
-            <input class="f4-input" name="traffic_limit_override_gb" type="number" step="0.1" placeholder="例如 100" />
+            <input class="f4-input" name="traffic_limit_override_gb" type="number" step="0.1" value="${existingTrafficGb}" placeholder="例如 100" />
           </div>
         </div>
       `,
@@ -596,12 +600,12 @@ export function render(container, ctx = {}) {
           username: user.username,
           speed_limit_override: speedRaw === '' ? null : Number(speedRaw),
         });
-        if (trafficRaw !== '') {
-          await callAdmin('d6cae0f480f81682', {
-            username: user.username,
-            traffic_limit_override_gb: Number(trafficRaw),
-          });
-        }
+        await callAdmin(
+          'd6cae0f480f81682',
+          trafficRaw === ''
+            ? { username: user.username }
+            : { username: user.username, traffic_limit_override_gb: Number(trafficRaw) },
+        );
         showToast('单项限额已更新');
         close();
         await loadUsers();

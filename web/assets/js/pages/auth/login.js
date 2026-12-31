@@ -338,11 +338,8 @@ export function renderLogin(container, ctx = {}) {
       }
 
       const data = res.data || {};
-      if (data.token) {
-        client.token = data.token;
-      }
-
       if (requiresTwoFactor(data)) {
+        // 2FA 未完成前绝不写入 client.token，防止刷新绕过两步验证
         disposed = true;
         const twofaParams = {
           twoFactorToken: data.two_factor_token || '',
@@ -356,6 +353,10 @@ export function renderLogin(container, ctx = {}) {
           window.__mmwxAuth.showTwoFA(container, { ...ctx, ...twofaParams });
         }
         return;
+      }
+
+      if (data.token) {
+        client.token = data.token;
       }
 
       disposed = true;

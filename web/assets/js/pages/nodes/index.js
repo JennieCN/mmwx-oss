@@ -731,8 +731,14 @@ export function render(container, ctx = {}) {
     `;
 
     container.querySelector('.f3-search')?.addEventListener('input', (e) => {
+      const pos = e.target.selectionStart;
       searchQuery = e.target.value;
       draw();
+      const nextInput = container.querySelector('.f3-search');
+      if (nextInput) {
+        nextInput.focus();
+        if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
+      }
     });
 
     container.querySelector('[data-select-all]')?.addEventListener('change', (e) => {

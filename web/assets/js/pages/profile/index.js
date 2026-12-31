@@ -74,23 +74,30 @@ export async function render(container, ctx) {
   container.appendChild(skeleton(4));
 
   try {
-    const [ovRes, curRes, twofaRes, tgRes, sessRes, savedRes] = await Promise.all([
+    const [ovRes, curRes, twofaRes, tgRes, sessRes, savedRes, adminProfileRes] = await Promise.all([
       client.call(OPS.OVERVIEW, null, { scope: 'user' }),
       client.call(OPS.CURRENT_USER, null, { scope: 'user' }).catch(() => ({ data: {} })),
       client.call(OPS.GET_2FA, null, { scope: 'user' }),
       client.call(OPS.TG_STATUS, null, { scope: 'user' }).catch(() => ({ data: {} })),
       client.call(OPS.SESSIONS, null, { scope: 'user' }).catch(() => ({ data: {} })),
       client.call(OPS.LIST_SAVED_SESSIONS, null, { scope: 'user' }).catch(() => ({ data: {} })),
+      (user?.role === 'admin' || user?.is_admin)
+        ? client.call('aad6a1fcf1f6fe3f', null, { scope: 'admin' }).catch(() => ({ data: {} }))
+        : Promise.resolve({ data: {} }),
     ]);
 
     const info = ovRes?.data || {};
     const cur = curRes?.data || {};
+    const srvProfile = adminProfileRes?.data || {};
     const twofa = twofaRes?.data || {};
     const tg = tgRes?.data || {};
     const sessions = sessRes?.data?.sessions || sessRes?.data?.items || [];
     const savedSessions = savedRes?.data?.sessions || savedRes?.data?.items || [];
-    const currentName = cur.username || info.username || user?.username || '';
-    const currentRole = cur.role || info.role || user?.role || 'user';
+    const currentName = srvProfile.username || cur.username || info.username || user?.username || '';
+    const currentRole = srvProfile.role || cur.role || info.role || user?.role || 'user';
+    const initialNickname = srvProfile.nickname ?? user?.nickname ?? '';
+    const initialEmail = srvProfile.email ?? user?.email ?? '';
+    const initialAvatarUrl = srvProfile.avatar_url ?? user?.avatar_url ?? '';
 
     container.innerHTML = `
       <div class="ui-page-header">
@@ -112,15 +119,15 @@ export async function render(container, ctx) {
           </div>
           <div class="ui-form-field">
             <label class="ui-form-label">昵称</label>
-            <input type="text" name="nickname" class="ui-input" value="${escapeHtml(user?.nickname || '')}" placeholder="输入显示昵称">
+            <input type="text" name="nickname" class="ui-input" value="${escapeHtml(initialNickname)}" placeholder="输入显示昵称">
           </div>
           <div class="ui-form-field">
             <label class="ui-form-label">邮箱</label>
-            <input type="email" name="email" class="ui-input" value="${escapeHtml(user?.email || '')}" placeholder="name@example.com">
+            <input type="email" name="email" class="ui-input" value="${escapeHtml(initialEmail)}" placeholder="name@example.com">
           </div>
           <div class="ui-form-field">
             <label class="ui-form-label">头像 URL</label>
-            <input type="text" name="avatar_url" class="ui-input" value="${escapeHtml(user?.avatar_url || '')}" placeholder="https://...">
+            <input type="text" name="avatar_url" class="ui-input" value="${escapeHtml(initialAvatarUrl)}" placeholder="https://...">
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
             <input type="checkbox" name="tg_notify_enabled" ${tg.tg_notify_enabled ? 'checked' : ''}>
@@ -144,7 +151,6 @@ export async function render(container, ctx) {
             </div>
             <div class="g4-toolbar">
               <button type="submit" class="ui-btn ui-btn-primary">更新密码</button>
-              <button type="button" class="ui-btn" data-action="quick-reset-pw">快捷设置密码</button>
             </div>
           </form>
 
@@ -247,28 +253,6 @@ export async function render(container, ctx) {
       }
     });
 
-    container.querySelector('[data-action="quick-reset-pw"]')?.addEventListener('click', () => {
-      const pwInput = document.createElement('input');
-      pwInput.type = 'password';
-      pwInput.className = 'ui-input';
-      pwInput.placeholder = '输入新密码（至少 6 位）';
-      openModal({
-        title: '快捷设置新密码',
-        content: formField('新密码', pwInput),
-        okText: '提交',
-        onOk: async () => {
-          const pw = pwInput.value.trim();
-          if (pw.length < 6) {
-            toast('新密码长度至少 6 位', 'warning');
-            return false;
-          }
-          await client.call(OPS.POST_PROFILE, { new_password: pw }, { scope: 'user' });
-          toast('密码已更新', 'success');
-          return true;
-        },
-      });
-    });
-
     container.querySelector('[data-action="tg-bind"]')?.addEventListener('click', async () => {
       try {
         const res = await client.call(OPS.TG_BIND, {}, { scope: 'user' });
@@ -298,7 +282,13 @@ export async function render(container, ctx) {
     });
 
     container.querySelector('[data-action="setup-2fa"]')?.addEventListener('click', async () => {
-      const setupRes = await client.call(OPS.SETUP_2FA, {}, { scope: 'user' });
+      let setupRes;
+      try {
+        setupRes = await client.call(OPS.SETUP_2FA, {}, { scope: 'user' });
+      } catch (err) {
+        toast(err?.message || '初始化 2FA 失败', 'error');
+        return;
+      }
       const secret = setupRes?.data?.secret || '';
       const box = document.createElement('div');
       box.className = 'ui-form-stack';
@@ -325,10 +315,24 @@ export async function render(container, ctx) {
             toast('请输入验证码', 'warning');
             return false;
           }
-          await client.call(OPS.ENABLE_2FA, { code }, { scope: 'user' });
-          toast('2FA 已启用', 'success');
-          ctx.refresh();
-          return true;
+          try {
+            const enableRes = await client.call(OPS.ENABLE_2FA, { code }, { scope: 'user' });
+            const codes = Array.isArray(enableRes?.data?.recovery_codes) ? enableRes.data.recovery_codes : [];
+            toast('2FA 已启用，请妥善保存备用恢复码', 'success');
+            await ctx.refresh();
+            if (codes.length > 0) {
+              openModal({
+                title: '请妥善保存 2FA 备用恢复码（仅展示一次）',
+                content: `<p class="ui-page-desc" style="margin-bottom:8px;">每个恢复码仅可使用一次，请立即离线保存：</p><pre class="g4-code">${escapeHtml(codes.join('\n'))}</pre>`,
+                okText: '我已保存',
+              });
+              return false;
+            }
+            return true;
+          } catch (err) {
+            toast(err?.message || '启用 2FA 失败', 'error');
+            return false;
+          }
         },
       });
     });
@@ -348,10 +352,15 @@ export async function render(container, ctx) {
             toast('请输入当前密码', 'warning');
             return false;
           }
-          await client.call(OPS.DISABLE_2FA, { password }, { scope: 'user' });
-          toast('2FA 已停用', 'success');
-          ctx.refresh();
-          return true;
+          try {
+            await client.call(OPS.DISABLE_2FA, { password }, { scope: 'user' });
+            toast('2FA 已停用', 'success');
+            ctx.refresh();
+            return true;
+          } catch (err) {
+            toast(err?.message || '停用 2FA 失败', 'error');
+            return false;
+          }
         },
       });
     });

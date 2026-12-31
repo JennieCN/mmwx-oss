@@ -189,6 +189,7 @@ export function render(container, ctx = {}) {
   const state = {
     tab: 'bans_locks',
     secSettings: {},
+    banWhitelist: { manual_entries: [], auto_include_managed_servers: true, loaded: false },
     bans: [],
     locks: [],
     fwAdmin: { quota: 0, ttl_days: 0, server_ids: [], entries: [] },
@@ -248,28 +249,34 @@ export function render(container, ctx = {}) {
     });
   }
 
+  let loadSeq = 0;
+
   async function loadCurrentTab() {
     if (!client) {
       bodyEl.replaceChildren(emptyState('未连接 RPC 客户端'));
       return;
     }
+    const seq = ++loadSeq;
+    const tab = state.tab;
     state.error = '';
     bodyEl.replaceChildren(skeleton(5));
     try {
-      if (state.tab === 'bans_locks') {
+      if (tab === 'bans_locks') {
         const [secRes, banRes, lockRes] = await Promise.all([
           client.call(OPS.GET_SEC_SETTINGS),
           client.call(OPS.LIST_BANS),
           client.call(OPS.LIST_LOCKS),
         ]);
+        if (seq !== loadSeq) return;
         state.secSettings = secRes || {};
         state.bans = banRes?.bans || [];
         state.locks = lockRes?.events || [];
-      } else if (state.tab === 'firewall') {
+      } else if (tab === 'firewall') {
         const [fwRes, tokRes] = await Promise.all([
           client.call(OPS.GET_FW_WHITELIST),
           client.call(OPS.GET_FW_TOKEN, null, { scope: 'user' }),
         ]);
+        if (seq !== loadSeq) return;
         state.fwAdmin = {
           quota: fwRes?.quota ?? 0,
           ttl_days: fwRes?.ttl_days ?? 0,
@@ -277,25 +284,29 @@ export function render(container, ctx = {}) {
           entries: fwRes?.entries || [],
         };
         state.fwToken = tokRes?.token || '';
-      } else if (state.tab === 'tokens') {
+      } else if (tab === 'tokens') {
         const [apiRes, utRes] = await Promise.all([
           client.call(OPS.LIST_API_TOKENS, null, { scope: 'user' }),
           client.call(OPS.GET_USER_TOKEN, null, { scope: 'user' }),
         ]);
+        if (seq !== loadSeq) return;
         state.apiTokens = apiRes?.tokens || [];
         state.userToken = utRes || {};
-      } else if (state.tab === 'infra') {
+      } else if (tab === 'infra') {
         const [tunRes, dnsRes, domRes] = await Promise.all([
           client.call(OPS.LIST_REVERSE_TUNNELS),
           client.call(OPS.LIST_DNS_PROVIDERS),
           client.call(OPS.GET_BACKUP_DOMAINS),
         ]);
+        if (seq !== loadSeq) return;
         state.tunnels = tunRes?.tunnels || tunRes?.items || [];
         state.dnsProviders = dnsRes?.providers || dnsRes?.items || [];
         state.backupDomains = domRes?.domains || [];
       }
+      if (seq !== loadSeq) return;
       renderBody();
     } catch (err) {
+      if (seq !== loadSeq) return;
       handleErr(err);
       bodyEl.replaceChildren(errorState(state.error, loadCurrentTab));
     }
@@ -384,8 +395,11 @@ export function render(container, ctx = {}) {
       <div class="g3-grid">
         <div>
           <h3 class="g3-card-title" style="margin-bottom:8px">封禁白名单配置</h3>
-          <div class="g3-field"><label class="g3-label">手动白名单 (每行一个 IP/CIDR)</label><textarea class="g3-textarea" data-wl-lines></textarea></div>
-          <label class="g3-check-row"><input type="checkbox" data-wl-auto checked /> 自动包含受管服务器 IP</label>
+          <div class="g3-field">
+            <label class="g3-label">手动白名单 (每行一个 IP/CIDR，覆盖保存)</label>
+            <textarea class="g3-textarea" data-wl-lines placeholder="后端不回显已保存列表，留空保存将清空手动白名单">${escapeHtml((state.banWhitelist.manual_entries || []).join('\n'))}</textarea>
+          </div>
+          <label class="g3-check-row"><input type="checkbox" data-wl-auto ${state.banWhitelist.auto_include_managed_servers !== false ? 'checked' : ''} /> 自动包含受管服务器 IP</label>
           <button type="button" class="g3-btn g3-btn-primary g3-btn-sm" data-save-wl>保存白名单</button>
         </div>
         <div>
@@ -397,10 +411,16 @@ export function render(container, ctx = {}) {
     `;
     cfgCard.querySelector('[data-save-wl]').addEventListener('click', async () => {
       try {
+        const entries = parseWhitelistLines(cfgCard.querySelector('[data-wl-lines]').value);
+        const autoInclude = cfgCard.querySelector('[data-wl-auto]').checked;
+        if (entries.length === 0 && typeof confirm === 'function' && !confirm('手动白名单为空，继续保存将清空已配置的手动白名单。确认继续？')) {
+          return;
+        }
         await client.call(OPS.SAVE_BAN_WHITELIST, {
-          manual_entries: parseWhitelistLines(cfgCard.querySelector('[data-wl-lines]').value),
-          auto_include_managed_servers: cfgCard.querySelector('[data-wl-auto]').checked,
+          manual_entries: entries,
+          auto_include_managed_servers: autoInclude,
         });
+        state.banWhitelist = { manual_entries: entries, auto_include_managed_servers: autoInclude, loaded: true };
         notify('封禁白名单已保存', 'success');
       } catch (err) {
         handleErr(err);
@@ -670,16 +690,31 @@ export function render(container, ctx = {}) {
         <div class="g3-field"><label class="g3-label">名称</label><input class="g3-input" data-f="name" value="${escapeHtml(item?.name || '')}" /></div>
         <div class="g3-field"><label class="g3-label">供应商类型 (cloudflare / aliyun 等)</label><input class="g3-input" data-f="ptype" value="${escapeHtml(item?.provider_type || '')}" /></div>
       </div>
-      <div class="g3-field"><label class="g3-label">凭据 JSON</label><textarea class="g3-textarea" data-f="creds">{}</textarea></div>
+      <div class="g3-field">
+        <label class="g3-label">凭据 JSON${isEdit ? '（留空则保留现有凭据）' : ''}</label>
+        <textarea class="g3-textarea" data-f="creds" placeholder='${isEdit ? '留空保留现有凭据，修改请填写合法 JSON' : '{"api_token": "..."}'}'>${isEdit ? '' : '{}'}</textarea>
+      </div>
     `;
     openModal({
       title: isEdit ? `编辑 DNS 供应商 #${item.id}` : '新建 DNS 供应商',
       content: wrap,
       onOk: async () => {
+        const rawCreds = wrap.querySelector('[data-f="creds"]').value.trim();
+        let credentials = '';
+        if (rawCreds !== '') {
+          try {
+            credentials = JSON.parse(rawCreds);
+          } catch {
+            notify('凭据必须为合法 JSON', 'error');
+            return false;
+          }
+        } else if (!isEdit) {
+          credentials = {};
+        }
         const payload = {
           name: wrap.querySelector('[data-f="name"]').value.trim(),
           provider_type: wrap.querySelector('[data-f="ptype"]').value.trim(),
-          credentials: wrap.querySelector('[data-f="creds"]').value.trim(),
+          credentials,
         };
         if (isEdit) {
           await client.call(OPS.UPDATE_DNS_PROVIDER, payload, { p: [item.id], q: `id=${item.id}` });

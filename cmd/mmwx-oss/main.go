@@ -120,6 +120,7 @@ func main() {
 	// Register domain ops into the global RPC registry bound to store.
 	ops.RegisterAllWithStore(store, rpc.DefaultRegistry, ops.Options{
 		SubscribesDir: filepath.Join(cfg.DataDir, "subscribes"),
+		AuthMgr:       authMgr,
 		ForwardSync: func(ctx context.Context, serverIDs []int64, chainIDs ...int64) (any, error) {
 			return syncer.SyncServersForwarding(ctx, serverIDs, chainIDs...)
 		},

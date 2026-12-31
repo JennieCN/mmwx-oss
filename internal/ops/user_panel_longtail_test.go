@@ -134,18 +134,40 @@ func TestUserPanelLongtail(t *testing.T) {
 		t.Fatalf("expected 2fa enabled, got %v err=%v", statusRes, err)
 	}
 
-	_ = svc.setSystemSetting(ctx, "2fa_pending:tok-alice", "alice")
-	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-alice", "code": "000000"}, nil); err == nil {
+	// Invalid / unresolved 2FA token must be rejected (401), never silently verified
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "forged-unknown-token", "code": totpCode}, nil); err == nil {
+		t.Fatal("expected unknown 2fa token to fail")
+	}
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "d3667e1b9632610e", nil, map[string]any{"two_factor_token": "forged-unknown-token", "recovery_code": recCodes[0]}, nil); err == nil {
+		t.Fatal("expected unknown 2fa token on recovery login to fail")
+	}
+
+	_ = svc.setSystemSetting(ctx, "2fa_pending:tok-alice-code", "alice")
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-alice-code", "code": "000000"}, nil); err == nil {
 		t.Fatal("expected invalid 2fa code to fail")
 	}
-	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-alice", "code": totpCode}, nil); err != nil {
+	codeLoginRes, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-alice-code", "code": totpCode}, nil)
+	if err != nil {
 		t.Fatalf("valid 2fa code login failed: %v", err)
 	}
-	if _, err := callRPC(t, reg, rpc.ScopeUser, "d3667e1b9632610e", nil, map[string]any{"two_factor_token": "tok-alice", "recovery_code": "WRONG"}, nil); err == nil {
+	if tok, _ := codeLoginRes.(map[string]any)["token"].(string); len(tok) < 32 {
+		t.Fatalf("expected valid session token from 2fa code login, got %#v", codeLoginRes)
+	}
+	// Pending token must be single-use
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-alice-code", "code": totpCode}, nil); err == nil {
+		t.Fatal("expected replayed single-use 2fa pending token to fail")
+	}
+
+	_ = svc.setSystemSetting(ctx, "2fa_pending:tok-alice-rec", "alice")
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "d3667e1b9632610e", nil, map[string]any{"two_factor_token": "tok-alice-rec", "recovery_code": "WRONG"}, nil); err == nil {
 		t.Fatal("expected invalid recovery code to fail")
 	}
-	if _, err := callRPC(t, reg, rpc.ScopeUser, "d3667e1b9632610e", nil, map[string]any{"two_factor_token": "tok-alice", "recovery_code": recCodes[0]}, nil); err != nil {
+	recLoginRes, err := callRPC(t, reg, rpc.ScopeUser, "d3667e1b9632610e", nil, map[string]any{"two_factor_token": "tok-alice-rec", "recovery_code": recCodes[0]}, nil)
+	if err != nil {
 		t.Fatalf("valid recovery code login failed: %v", err)
+	}
+	if tok, _ := recLoginRes.(map[string]any)["token"].(string); len(tok) < 32 {
+		t.Fatalf("expected valid session token from 2fa recovery login, got %#v", recLoginRes)
 	}
 	if _, err := callRPC(t, reg, rpc.ScopeUser, "f7177b055561206a", aliceSess, map[string]any{"password": "wrong"}, nil); err == nil {
 		t.Fatal("expected disable 2fa with wrong password to fail")

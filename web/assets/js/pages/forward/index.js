@@ -921,8 +921,14 @@ export function render(container, ctx = {}) {
 
     // Chains tab events
     container.querySelector('.f3-search')?.addEventListener('input', (e) => {
+      const pos = e.target.selectionStart;
       searchQuery = e.target.value;
       draw();
+      const nextInput = container.querySelector('.f3-search');
+      if (nextInput) {
+        nextInput.focus();
+        if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
+      }
     });
     container.querySelector('[data-action="create"]')?.addEventListener('click', () => openFormModal(null));
     container.querySelector('[data-action="create-from-groups"]')?.addEventListener('click', openCreateFromGroupsModal);

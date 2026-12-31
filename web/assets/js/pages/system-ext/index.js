@@ -180,7 +180,21 @@ function ensureCss() {
 export function render(container, ctx = {}) {
   ensureCss();
   if (!container) return;
-  const client = ctx.client;
+  const rawClient = ctx.client;
+  const client = rawClient
+    ? {
+        call: async (op, payload = null, opts = {}) => {
+          const res = await rawClient.call(op, payload, opts);
+          if (res && typeof res === 'object' && 'data' in res) {
+            if (typeof res.code === 'number' && res.code !== 0) {
+              throw new Error(res.msg || `RPC 错误 (${res.code})`);
+            }
+            return res.data;
+          }
+          return res;
+        },
+      }
+    : null;
 
   const state = {
     tab: 'ui_nav',
@@ -247,56 +261,67 @@ export function render(container, ctx = {}) {
     });
   }
 
+  let loadSeq = 0;
+
   async function loadCurrentTab() {
     if (!client) {
       bodyEl.replaceChildren(emptyState('未连接 RPC 客户端'));
       return;
     }
+    const seq = ++loadSeq;
+    const tab = state.tab;
     state.error = '';
     bodyEl.replaceChildren(skeleton(5));
     try {
-      if (state.tab === 'ui_nav') {
+      if (tab === 'ui_nav') {
         const [cssRes, logoRes] = await Promise.all([
           client.call(OPS.GET_CUSTOM_CSS),
           client.call(OPS.GET_PROVIDER_LOGO),
         ]);
+        if (seq !== loadSeq) return;
         state.cssSettings = cssRes?.settings || {};
         state.providerLogo = Boolean(logoRes?.enabled);
-      } else if (state.tab === 'notify_tg') {
+      } else if (tab === 'notify_tg') {
         const [ncRes, tgRes, msgRes] = await Promise.all([
           client.call(OPS.GET_NOTIFY_CHANNELS),
           client.call(OPS.GET_TG_SETTINGS),
           client.call(OPS.GET_SYS_MESSAGE),
         ]);
+        if (seq !== loadSeq) return;
         state.notifyChannels = ncRes || { channels: [], event_groups: [] };
         state.tgSettings = tgRes?.settings || {};
         state.sysMessage = msgRes?.message || '';
-      } else if (state.tab === 'network_ops') {
+      } else if (tab === 'network_ops') {
         const [muRes, regRes, scRes, exitRes] = await Promise.all([
           client.call(OPS.GET_MASTER_URL_LT),
           client.call(OPS.GET_PROBE_CDN_REGIONS),
           client.call(OPS.GET_SHARE_CONSUMERS),
           client.call(OPS.GET_USER_EXITS),
         ]);
+        if (seq !== loadSeq) return;
         state.masterUrl = muRes?.master_url || muRes?.url || '';
         state.cdnRegions = regRes?.regions || [];
         state.shareConsumers = scRes?.hosts || [];
         state.userExits = exitRes?.items || [];
-      } else if (state.tab === 'migrate') {
+      } else if (tab === 'migrate') {
         const res = await client.call(OPS.GET_MIGRATE_STATUS);
+        if (seq !== loadSeq) return;
         state.migrateStatus = res?.status || {};
-      } else if (state.tab === 'audit_flash') {
+      } else if (tab === 'audit_flash') {
         const [stRes, delRes, flRes] = await Promise.all([
           client.call(OPS.GET_SYS_STATS),
           client.call(OPS.GET_DELETED_NODES),
           client.call(OPS.GET_FLASH_PREVIEW, null, { p: ['default'] }),
         ]);
+        if (seq !== loadSeq) return;
         state.sysStats = stRes?.stats || {};
         state.deletedNodes = delRes?.items || [];
         state.flashPreview = flRes?.preview || {};
       }
+      if (seq !== loadSeq) return;
       renderBody();
     } catch (err) {
+      if (seq !== loadSeq) return;
       handleErr(err);
       bodyEl.replaceChildren(errorState(state.error, loadCurrentTab));
     }
@@ -743,7 +768,8 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-set-ps]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.POST_PARAM_SECRET, { secret: valEl.value.trim() }, { p: [psEl.value.trim()] });
+        const id = psEl.value.trim();
+        await client.call(OPS.POST_PARAM_SECRET, { params: [id], secret: valEl.value.trim() }, { p: [id] });
         notify('参数密钥已保存', 'success');
       } catch (err) {
         handleErr(err);
@@ -759,7 +785,8 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-save-ak]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.PUT_API_KEY_CFG, { name: 'default', scopes: ['read'], allowed_ips: [], expires_at: '', enabled: true }, { p: [akEl.value.trim()] });
+        const id = akEl.value.trim();
+        await client.call(OPS.PUT_API_KEY_CFG, { params: [id], name: 'default', scopes: ['read'], allowed_ips: [], expires_at: '', enabled: true }, { p: [id] });
         notify('API Key 权限已保存', 'success');
       } catch (err) {
         handleErr(err);
@@ -810,7 +837,8 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-fl-act]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.POST_FLASH_ACTION, { action: 'sync' }, { p: [flEl.value.trim()] });
+        const id = flEl.value.trim();
+        await client.call(OPS.POST_FLASH_ACTION, { params: [id], action: 'sync' }, { p: [id] });
         notify('Flash 动作已提交', 'success');
       } catch (err) {
         handleErr(err);
@@ -818,7 +846,8 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-fl-be]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.PUT_FLASH_BACKEND, {}, { p: [flEl.value.trim()] });
+        const id = flEl.value.trim();
+        await client.call(OPS.PUT_FLASH_BACKEND, null, { p: [id] });
         notify('Flash 后端已保存', 'success');
       } catch (err) {
         handleErr(err);
@@ -826,7 +855,8 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-fl-grp]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.PUT_FLASH_GROUPS, { group_ids: [] }, { p: [flEl.value.trim()] });
+        const id = flEl.value.trim();
+        await client.call(OPS.PUT_FLASH_GROUPS, { params: [id], group_ids: [] }, { p: [id] });
         notify('Flash 分组已保存', 'success');
       } catch (err) {
         handleErr(err);

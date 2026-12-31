@@ -476,3 +476,48 @@ func TestWebAssetGzipAndETag304(t *testing.T) {
 		t.Fatal("non-/assets/ html must not be gzipped")
 	}
 }
+
+func TestLoginEnforces2FAChallenge(t *testing.T) {
+	apiSrv, cli := newTestEnv(t)
+
+	status, _, _ := cli.callRPC(t, "/api/v3u", OpSetupCreateAdmin, map[string]any{
+		"username": "twofaadmin",
+		"password": "AdminPassword123!",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create admin failed: %d", status)
+	}
+	if _, err := apiSrv.db.Exec(`UPDATE users SET totp_enabled = 1, totp_secret = 'JBSWY3DPEHPK3PXP' WHERE username = 'twofaadmin'`); err != nil {
+		t.Fatalf("enable 2fa: %v", err)
+	}
+
+	status, _, body := cli.callRPC(t, "/api/v3u", OpAuthLogin, map[string]any{
+		"username": "twofaadmin",
+		"password": "AdminPassword123!",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("login expected 200 challenge, got %d (%s)", status, body)
+	}
+	var resp struct {
+		Token          string `json:"token"`
+		Requires2FA    bool   `json:"requires_2fa"`
+		TwoFactorToken string `json:"two_factor_token"`
+		Username       string `json:"username"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("unmarshal 2fa challenge: %v", err)
+	}
+	if !resp.Requires2FA || resp.TwoFactorToken == "" || resp.Username != "twofaadmin" {
+		t.Fatalf("expected requires_2fa + two_factor_token, got %+v", resp)
+	}
+	if resp.Token != "" {
+		t.Fatalf("2fa challenge must NOT issue a live session token, got %q", resp.Token)
+	}
+	var sessCount int
+	if err := apiSrv.db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE username = 'twofaadmin'`).Scan(&sessCount); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if sessCount != 0 {
+		t.Fatalf("expected 0 live sessions before 2fa completion, got %d", sessCount)
+	}
+}

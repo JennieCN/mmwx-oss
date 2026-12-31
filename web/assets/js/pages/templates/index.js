@@ -562,7 +562,7 @@ export function render(container, ctx = {}) {
         const fd = new FormData(form);
         await callOp(
           '7350c569b58ac1b6',
-          { content: String(fd.get('content') || '') },
+          { params: [tpl.name], content: String(fd.get('content') || '') },
           { scope: 'user', p: [tpl.name], q: `name=${encodeURIComponent(tpl.name)}` },
         );
         showToast('模板内容已保存');
@@ -599,9 +599,14 @@ export function render(container, ctx = {}) {
     if (act === 'rename') return openRenameModal(tpl);
     if (act === 'del-name') {
       if (typeof confirm === 'function' && !confirm(confirmDeleteTemplateText(tpl.name))) return;
-      await callOp('6b71e1c62e3ef15d', {}, { scope: 'user', p: [tpl.name], q: `name=${encodeURIComponent(tpl.name)}` });
-      showToast('已按名删除');
-      return loadTemplates();
+      try {
+        await callOp('6b71e1c62e3ef15d', null, { scope: 'user', p: [tpl.name], q: `name=${encodeURIComponent(tpl.name)}` });
+        showToast('已按名删除');
+        return loadTemplates();
+      } catch (err) {
+        handleRpcError(err, setError);
+      }
+      return;
     }
     if (act === 'default') {
       btn.disabled = true;

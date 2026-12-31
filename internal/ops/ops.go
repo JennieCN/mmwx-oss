@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"mmwx-oss/internal/auth"
 	"mmwx-oss/internal/rpc"
 	"mmwx-oss/internal/storage"
 	"mmwx-oss/internal/subscription"
@@ -17,6 +18,7 @@ import (
 type Options struct {
 	SubscribesDir string
 	ForwardSync   ForwardSyncFunc
+	AuthMgr       *auth.Manager
 }
 
 // Service holds shared dependencies for all business op handlers.
@@ -24,6 +26,7 @@ type Service struct {
 	Store         *storage.Store
 	SubscribesDir string
 	Renderer      *subscription.Renderer
+	AuthMgr       *auth.Manager
 }
 
 // RegisterAll registers all Phase 1-A2 business op handlers into reg
@@ -54,6 +57,7 @@ func RegisterAllWithStore(store *storage.Store, reg *rpc.Registry, opts ...Optio
 		Store:         store,
 		SubscribesDir: subDir,
 		Renderer:      subscription.NewRenderer(db, subDir),
+		AuthMgr:       opt.AuthMgr,
 	}
 	if reg == nil {
 		reg = rpc.DefaultRegistry

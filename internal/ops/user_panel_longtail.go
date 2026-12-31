@@ -142,34 +142,115 @@ func (s *Service) handlePublicDomainCheck(req *rpc.Request) (any, error) {
 	}, nil
 }
 
-func (s *Service) resolve2FAUser(req *rpc.Request, twoFactorToken, username, password string) (string, string, int, string, bool, error) {
+type resolved2FAUser struct {
+	UserID       int64
+	Username     string
+	Email        string
+	Nickname     string
+	AvatarURL    string
+	Role         string
+	TotpSecret   string
+	TotpEnabled  int
+	RecoveryJSON string
+	PendingKey   string
+}
+
+func (s *Service) resolve2FAUser(req *rpc.Request, twoFactorToken, username, password string) (*resolved2FAUser, error) {
+	if err := s.requireDB(); err != nil {
+		return nil, err
+	}
 	ctx := reqContext(req)
+	tok := strings.TrimSpace(twoFactorToken)
 	uname := strings.TrimSpace(username)
-	if uname == "" && strings.TrimSpace(twoFactorToken) != "" {
-		if v, ok, _ := s.getSystemSetting(ctx, "2fa_pending:"+strings.TrimSpace(twoFactorToken)); ok {
-			uname = strings.TrimSpace(v)
+	pendingKey := ""
+	verifiedByToken := false
+
+	if tok != "" {
+		key := "2fa_pending:" + tok
+		raw, ok, err := s.getSystemSetting(ctx, key)
+		if err != nil {
+			return nil, internalError(err)
 		}
+		if !ok || strings.TrimSpace(raw) == "" {
+			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
+		}
+		var pending struct {
+			Username  string `json:"username"`
+			ExpiresAt string `json:"expires_at"`
+		}
+		if err := json.Unmarshal([]byte(raw), &pending); err == nil && strings.TrimSpace(pending.Username) != "" {
+			if strings.TrimSpace(pending.ExpiresAt) != "" {
+				exp, parseErr := time.Parse(time.RFC3339, pending.ExpiresAt)
+				if parseErr != nil || !exp.After(time.Now().UTC()) {
+					_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, key)
+					return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
+				}
+			}
+			uname = strings.TrimSpace(pending.Username)
+		} else {
+			uname = strings.TrimSpace(raw)
+		}
+		pendingKey = key
+		verifiedByToken = true
+	} else if uname == "" || password == "" {
+		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
 	}
-	if uname == "" {
-		return "", "", 0, "", false, nil
-	}
-	var passwordHash, totpSecret, recoveryJSON string
-	var totpEnabled int
+
+	var u resolved2FAUser
+	var passwordHash string
+	var isActive int
 	err := s.Store.DB.QueryRowContext(ctx,
-		`SELECT password_hash, totp_secret, totp_enabled, recovery_codes FROM users WHERE username = ?`,
-		uname).Scan(&passwordHash, &totpSecret, &totpEnabled, &recoveryJSON)
-	if err == sql.ErrNoRows {
-		return uname, "", 0, "", false, nil
+		`SELECT username, COALESCE(email, ''), COALESCE(nickname, ''), COALESCE(avatar_url, ''), role, password_hash, COALESCE(totp_secret, ''), COALESCE(totp_enabled, 0), COALESCE(recovery_codes, '[]'), COALESCE(is_active, 1) FROM users WHERE username = ?`,
+		uname,
+	).Scan(&u.Username, &u.Email, &u.Nickname, &u.AvatarURL, &u.Role, &passwordHash, &u.TotpSecret, &u.TotpEnabled, &u.RecoveryJSON, &isActive)
+	if err == sql.ErrNoRows || isActive == 0 {
+		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
 	}
 	if err != nil {
-		return "", "", 0, "", false, internalError(err)
+		return nil, internalError(err)
 	}
-	if password != "" {
+	if !verifiedByToken || password != "" {
 		if ok := auth.VerifyPassword(passwordHash, password); !ok {
-			return "", "", 0, "", false, rpc.NewStatusError(401, map[string]any{"error": "invalid credentials"})
+			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid credentials"})
 		}
 	}
-	return uname, totpSecret, totpEnabled, recoveryJSON, true, nil
+	if u.TotpEnabled == 0 {
+		return nil, rpc.NewStatusError(400, map[string]any{"error": "2FA is not enabled for this user"})
+	}
+	u.PendingKey = pendingKey
+	return &u, nil
+}
+
+func (s *Service) issue2FASessionResponse(req *rpc.Request, u *resolved2FAUser) (map[string]any, error) {
+	ctx := reqContext(req)
+	if u.PendingKey != "" && s.Store != nil && s.Store.DB != nil {
+		_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, u.PendingKey)
+	}
+	mgr := s.AuthMgr
+	if mgr == nil && s.Store != nil && s.Store.DB != nil {
+		mgr = auth.NewManager(s.Store.DB)
+	}
+	if mgr == nil {
+		return nil, internalError(fmt.Errorf("auth manager is not initialized"))
+	}
+	sess, err := mgr.CreateSession(ctx, u.UserID, u.Username, u.Role)
+	if err != nil {
+		return nil, internalError(err)
+	}
+	return map[string]any{
+		"success":      true,
+		"ok":           true,
+		"verified":     true,
+		"requires_2fa": false,
+		"token":        sess.Token,
+		"expires_at":   sess.ExpiresAt.UTC().Format(time.RFC3339Nano),
+		"username":     u.Username,
+		"email":        u.Email,
+		"nickname":     u.Nickname,
+		"avatar_url":   u.AvatarURL,
+		"role":         u.Role,
+		"is_admin":     strings.EqualFold(u.Role, "admin"),
+	}, nil
 }
 
 func (s *Service) handlePublic2FARecoveryLogin(req *rpc.Request) (any, error) {
@@ -188,38 +269,33 @@ func (s *Service) handlePublic2FARecoveryLogin(req *rpc.Request) (any, error) {
 	if strings.TrimSpace(body.TwoFactorToken) == "" && strings.TrimSpace(body.Username) == "" {
 		return nil, badRequest("two_factor_token is required")
 	}
-	uname, _, _, recoveryJSON, found, err := s.resolve2FAUser(req, body.TwoFactorToken, body.Username, body.Password)
+	u, err := s.resolve2FAUser(req, body.TwoFactorToken, body.Username, body.Password)
 	if err != nil {
 		return nil, err
 	}
 	ctx := reqContext(req)
-	if found {
-		var codes []string
-		_ = json.Unmarshal([]byte(recoveryJSON), &codes)
-		if len(codes) > 0 {
-			matchedIdx := -1
-			for i, c := range codes {
-				if c == strings.TrimSpace(body.RecoveryCode) {
-					matchedIdx = i
-					break
-				}
-			}
-			if matchedIdx < 0 {
-				return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid recovery code"})
-			}
-			updated := append(codes[:matchedIdx], codes[matchedIdx+1:]...)
-			b, _ := json.Marshal(updated)
-			_, _ = s.Store.DB.ExecContext(ctx, `UPDATE users SET recovery_codes = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, string(b), uname)
+	var codes []string
+	_ = json.Unmarshal([]byte(u.RecoveryJSON), &codes)
+	if len(codes) == 0 {
+		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid recovery code"})
+	}
+	matchedIdx := -1
+	for i, c := range codes {
+		if c == strings.TrimSpace(body.RecoveryCode) {
+			matchedIdx = i
+			break
 		}
 	}
-	_ = s.setSystemSetting(ctx, "2fa_recovery_last", uname)
-	return map[string]any{
-		"success":      true,
-		"ok":           true,
-		"verified":     true,
-		"requires_2fa": false,
-		"username":     uname,
-	}, nil
+	if matchedIdx < 0 {
+		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid recovery code"})
+	}
+	updated := append(codes[:matchedIdx], codes[matchedIdx+1:]...)
+	b, _ := json.Marshal(updated)
+	if _, err := s.Store.DB.ExecContext(ctx, `UPDATE users SET recovery_codes = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, string(b), u.Username); err != nil {
+		return nil, internalError(err)
+	}
+	_ = s.setSystemSetting(ctx, "2fa_recovery_last", u.Username)
+	return s.issue2FASessionResponse(req, u)
 }
 
 func (s *Service) handlePublic2FACodeLogin(req *rpc.Request) (any, error) {
@@ -239,23 +315,15 @@ func (s *Service) handlePublic2FACodeLogin(req *rpc.Request) (any, error) {
 	if strings.TrimSpace(body.TwoFactorToken) == "" && strings.TrimSpace(body.Username) == "" {
 		return nil, badRequest("two_factor_token is required")
 	}
-	uname, totpSecret, totpEnabled, _, found, err := s.resolve2FAUser(req, body.TwoFactorToken, body.Username, body.Password)
+	u, err := s.resolve2FAUser(req, body.TwoFactorToken, body.Username, body.Password)
 	if err != nil {
 		return nil, err
 	}
-	if found && totpEnabled != 0 && totpSecret != "" {
-		if !verifyTOTPCode(totpSecret, code, time.Now()) {
-			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid 2FA code"})
-		}
+	if strings.TrimSpace(u.TotpSecret) == "" || !verifyTOTPCode(u.TotpSecret, code, time.Now()) {
+		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid 2FA code"})
 	}
-	_ = s.setSystemSetting(reqContext(req), "2fa_login_last", uname)
-	return map[string]any{
-		"success":      true,
-		"ok":           true,
-		"verified":     true,
-		"requires_2fa": false,
-		"username":     uname,
-	}, nil
+	_ = s.setSystemSetting(reqContext(req), "2fa_login_last", u.Username)
+	return s.issue2FASessionResponse(req, u)
 }
 
 func (s *Service) handlePublicPanelConfig(req *rpc.Request) (any, error) {

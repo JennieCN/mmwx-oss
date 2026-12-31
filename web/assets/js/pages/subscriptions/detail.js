@@ -296,16 +296,6 @@ export function render(container, ctx = {}) {
       try {
         const ovRes = await callOp('64741f24029f12df', null, { scope: 'user' });
         const overlays = Array.isArray(ovRes?.overlays) ? ovRes.overlays : [];
-        const aid = overlays[0]?.assignment_id || 1;
-        const nodeIds = parseNodeIdsInput(form.querySelector('input[name="node_ids"]')?.value || '');
-        if (overlays.length > 0 && nodeIds.length > 0) {
-          await callOp(
-            '665fee7d526279d8',
-            { assignment_id: aid, node_ids: nodeIds, custom_rule_ids: overlays[0]?.custom_rule_ids || [] },
-            { scope: 'user' },
-          );
-          showToast('已同步更新套餐覆盖');
-        }
         showExtra('当前套餐覆盖记录', overlays.length ? JSON.stringify(overlays, null, 2) : '暂无套餐覆盖记录');
       } catch (err) {
         handleRpcError(err, setError);

@@ -292,7 +292,7 @@ async function renderOverviewTab(mount, ctx, baseData) {
     safeUserCall(client, OPS.TRAFFIC_SUMMARY),
     safeUserCall(client, OPS.TRAFFIC_NODES),
     safeUserCall(client, OPS.TRAFFIC_LIVE),
-    safeUserCall(client, OPS.REFETCH_INTERVAL, null, { scope: 'public' }),
+    safeUserCall(client, OPS.REFETCH_INTERVAL, null, { scope: 'user' }),
     safeUserCall(client, OPS.PKG_MEMBERSHIP),
     safeUserCall(client, OPS.LIST_RENEWALS),
   ]);
@@ -523,7 +523,7 @@ async function renderNodesTab(mount, ctx, baseData) {
         {
           label: 'URI',
           onClick: async () => {
-            const res = await client.call(`${OPS.GET_NODE_URI}!${row.id}`, null, { scope: 'user' });
+            const res = await client.call(OPS.GET_NODE_URI, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
             showCodeModal(`节点 URI #${row.id}`, res?.data?.uri || '无原始 URI');
           },
         },
@@ -622,7 +622,7 @@ async function renderNodesTab(mount, ctx, baseData) {
           danger: true,
           onClick: () => {
             confirmDanger('确认删除节点', `确定删除节点 #${row.id} (${row.node_name || ''}) 吗？`, async () => {
-              await client.call(`${OPS.DELETE_NODE}!${row.id}`, null, { scope: 'user' });
+              await client.call(OPS.DELETE_NODE, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
               toast('节点已删除', 'success');
               ctx.refresh();
             });
@@ -830,7 +830,7 @@ async function renderNodesTab(mount, ctx, baseData) {
           danger: true,
           onClick: () => {
             confirmDanger('确认删除路由出站', `确定删除路由出站 #${row.id} 吗？`, async () => {
-              await client.call(`${OPS.DELETE_ROUTED}!${row.id}`, null, { scope: 'user' });
+              await client.call(OPS.DELETE_ROUTED, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
               toast('路由出站已删除', 'success');
               ctx.refresh();
             });
@@ -959,7 +959,7 @@ async function renderSubscriptionsTab(mount, ctx, baseData) {
         {
           label: '渲染预览',
           onClick: async () => {
-            const res = await client.call(`${OPS.RENDER_SUB_FILE}!${row.id}`, null, { scope: 'user', q: 't=clash&save=0' });
+            const res = await client.call(OPS.RENDER_SUB_FILE, null, { scope: 'user', p: [row.id], q: `id=${row.id}&t=clash&save=0` });
             showCodeModal(`渲染预览：${row.filename}`, res?.data?.content || '');
           },
         },
@@ -973,7 +973,7 @@ async function renderSubscriptionsTab(mount, ctx, baseData) {
         {
           label: '状态',
           onClick: async () => {
-            const res = await client.call(`${OPS.CHECK_SUB_STATUS}!${row.id}`, null, { scope: 'user' });
+            const res = await client.call(OPS.CHECK_SUB_STATUS, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
             toast(res?.data?.success ? `订阅 #${row.id} 状态正常` : '状态异常', 'success');
           },
         },
@@ -1012,7 +1012,7 @@ async function renderSubscriptionsTab(mount, ctx, baseData) {
           danger: true,
           onClick: () => {
             confirmDanger('确认删除订阅文件', `确定删除订阅文件 #${row.id} (${row.name || ''}) 吗？`, async () => {
-              await client.call(`${OPS.DELETE_SUB_FILE}!${row.id}`, null, { scope: 'user' });
+              await client.call(OPS.DELETE_SUB_FILE, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
               toast('订阅文件已删除', 'success');
               ctx.refresh();
             });
@@ -1147,7 +1147,7 @@ async function renderSubscriptionsTab(mount, ctx, baseData) {
           danger: true,
           onClick: () => {
             confirmDanger('确认删除配置', `确定删除 Proxy Provider #${row.id} 吗？`, async () => {
-              await client.call(`${OPS.DELETE_PP_CONFIG}!${row.id}`, null, { scope: 'user' });
+              await client.call(OPS.DELETE_PP_CONFIG, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
               toast('Proxy Provider 已删除', 'success');
               ctx.refresh();
             });
@@ -1392,7 +1392,7 @@ async function renderTemplatesTab(mount, ctx, baseData) {
           danger: true,
           onClick: () => {
             confirmDanger('确认删除模板', `确定删除模板 #${row.id} (${row.name || ''}) 吗？`, async () => {
-              await client.call(`${OPS.DELETE_TPL}!${row.id}`, null, { scope: 'user' });
+              await client.call(OPS.DELETE_TPL, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
               toast('模板已删除', 'success');
               ctx.refresh();
             });
@@ -1451,7 +1451,7 @@ async function renderTemplatesTab(mount, ctx, baseData) {
           danger: true,
           onClick: () => {
             confirmDanger('确认删除脚本', `确定删除覆写脚本 #${row.id} (${row.name || ''}) 吗？`, async () => {
-              await client.call(`${OPS.DELETE_OVERRIDE_SCRIPT}!${row.id}`, null, { scope: 'user' });
+              await client.call(OPS.DELETE_OVERRIDE_SCRIPT, null, { scope: 'user', p: [row.id], q: { id: String(row.id) } });
               toast('覆写脚本已删除', 'success');
               ctx.refresh();
             });
@@ -1509,17 +1509,37 @@ export async function render(container, ctx) {
     `;
 
     const tabMount = container.querySelector('[data-role="tab-mount"]');
+    let tabSeq = 0;
     const renderActiveTab = async () => {
+      const seq = ++tabSeq;
+      const targetTab = activeTabId;
       tabMount.innerHTML = '';
       tabMount.appendChild(skeleton(3));
-      if (activeTabId === 'nodes') {
-        await renderNodesTab(tabMount, ctx, baseData);
-      } else if (activeTabId === 'subscriptions') {
-        await renderSubscriptionsTab(tabMount, ctx, baseData);
-      } else if (activeTabId === 'templates') {
-        await renderTemplatesTab(tabMount, ctx, baseData);
-      } else {
-        await renderOverviewTab(tabMount, ctx, baseData);
+      const stage = document.createElement('div');
+      try {
+        if (targetTab === 'nodes') {
+          await renderNodesTab(stage, ctx, baseData);
+        } else if (targetTab === 'subscriptions') {
+          await renderSubscriptionsTab(stage, ctx, baseData);
+        } else if (targetTab === 'templates') {
+          await renderTemplatesTab(stage, ctx, baseData);
+        } else {
+          await renderOverviewTab(stage, ctx, baseData);
+        }
+        if (seq !== tabSeq) return;
+        tabMount.innerHTML = '';
+        tabMount.append(...stage.childNodes);
+      } catch (err) {
+        if (seq !== tabSeq) return;
+        if (err && err.httpStatus === 401) {
+          if (typeof ctx.onUnauthorized === 'function') {
+            ctx.onUnauthorized(err);
+            return;
+          }
+          throw err;
+        }
+        tabMount.innerHTML = '';
+        tabMount.appendChild(errorState(err?.message || '标签页加载失败', renderActiveTab));
       }
     };
 

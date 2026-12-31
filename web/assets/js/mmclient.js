@@ -293,7 +293,7 @@ export async function openEnvelope(s2cKey, s2cIV, b64Body, httpStatus = 0) {
 
 export function toResult(json, httpStatus = 200) {
   if (json && typeof json === 'object' && !Array.isArray(json)) {
-    if ('code' in json) {
+    if ('code' in json && typeof json.code === 'number') {
       return {
         code: json.code,
         msg: json.msg || '',
@@ -321,7 +321,7 @@ export function toResult(json, httpStatus = 200) {
 
 async function verifyRuntimeProofOptional(runtimePubBytes, runtimeProofB64, { sessionId, clientPubB64, serverPubB64, audience }) {
   const subtle = getSubtle();
-  if (!subtle || !runtimePubBytes || !runtimeProofB64) {
+  if (!subtle || !runtimePubBytes) {
     return;
   }
   let edKey;
@@ -331,7 +331,23 @@ async function verifyRuntimeProofOptional(runtimePubBytes, runtimeProofB64, { se
     // WebCrypto Ed25519 not supported in this runtime; skip without blocking handshake.
     return;
   }
-  const sigBytes = base64Decode(runtimeProofB64);
+  if (!runtimeProofB64 || typeof runtimeProofB64 !== 'string') {
+    throw new MMClientError('missing runtime_proof signature', {
+      code: 'HANDSHAKE_FAILED',
+      status: 'HANDSHAKE_FAILED',
+      httpStatus: 200,
+    });
+  }
+  let sigBytes;
+  try {
+    sigBytes = base64Decode(runtimeProofB64);
+  } catch {
+    throw new MMClientError('invalid runtime_proof encoding', {
+      code: 'HANDSHAKE_FAILED',
+      status: 'HANDSHAKE_FAILED',
+      httpStatus: 200,
+    });
+  }
   const msg = textEncoder.encode(`mmwx-runtime-proof-v1\n${sessionId}\n${clientPubB64}\n${serverPubB64}\n${audience}`);
   const ok = await subtle.verify('Ed25519', edKey, sigBytes, msg);
   if (!ok) {
