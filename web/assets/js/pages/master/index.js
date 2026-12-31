@@ -281,6 +281,11 @@ export function render(container, ctx = {}) {
     state.loading = true;
     setError('');
     renderBody();
+    const safeCall = (op, payload, opts, fallback) =>
+      callOp(op, payload, opts).catch((err) => {
+        if (err && err.httpStatus === 401) throw err;
+        return fallback;
+      });
     try {
       const [
         certRes,
@@ -297,22 +302,26 @@ export function render(container, ctx = {}) {
         remotes,
         compact,
       ] = await Promise.all([
-        callOp('743263cc80e4744a', {}).catch(() => ({})),
-        callOp('8d2555c4a19495ee', {}).catch(() => ({ items: [] })),
-        callOp('134e1d71011eb2d2', {}).catch(() => ({})),
-        callOp('5ff027958dad90c5', {}).catch(() => ({})),
-        callOp('8fecb49039d10a00', {}).catch(() => ({})),
-        callOp('890d2b627575e902', {}).catch(() => ({})),
-        callOp('214ba9687f121b29', {}).catch(() => ({})),
-        callOp('ed3d3efadc94014c', {}).catch(() => ({})),
-        callOp('6aef8420eb880008', {}, { scope: 'user' }).catch(() => ({})),
-        callOp('56902d2eb08b45d4', {}).catch(() => ({})),
-        callOp('1d13e2fef713ef21', {}).catch(() => ({})),
-        callOp('346f38df6f9e8235', {}).catch(() => ({ servers: [] })),
-        callOp('abbb8019e9a4d16e', {}).catch(() => ({ servers: [] })),
+        safeCall('743263cc80e4744a', {}, undefined, {}),
+        safeCall('8d2555c4a19495ee', {}, undefined, { leftovers: [] }),
+        safeCall('134e1d71011eb2d2', {}, undefined, {}),
+        safeCall('5ff027958dad90c5', {}, undefined, {}),
+        safeCall('8fecb49039d10a00', {}, undefined, {}),
+        safeCall('890d2b627575e902', {}, undefined, {}),
+        safeCall('214ba9687f121b29', {}, undefined, {}),
+        safeCall('ed3d3efadc94014c', {}, undefined, {}),
+        safeCall('6aef8420eb880008', {}, { scope: 'user' }, {}),
+        safeCall('56902d2eb08b45d4', {}, undefined, {}),
+        safeCall('1d13e2fef713ef21', {}, undefined, {}),
+        safeCall('346f38df6f9e8235', {}, undefined, { servers: [] }),
+        safeCall('abbb8019e9a4d16e', {}, undefined, { servers: [] }),
       ]);
       state.certStatus = certRes || {};
-      state.leftovers = Array.isArray(leftRes?.items) ? leftRes.items : [];
+      state.leftovers = Array.isArray(leftRes?.leftovers)
+        ? leftRes.leftovers
+        : Array.isArray(leftRes?.items)
+          ? leftRes.items
+          : [];
       state.masterUrl = urlRes || {};
       state.switches = {
         external_https: Boolean(extHttps?.external_https),
@@ -327,6 +336,16 @@ export function render(container, ctx = {}) {
       state.remoteServers = Array.isArray(remotes?.servers) ? remotes.servers : Array.isArray(remotes?.items) ? remotes.items : [];
       state.compactServers = Array.isArray(compact?.servers) ? compact.servers : Array.isArray(compact?.items) ? compact.items : [];
     } catch (err) {
+      if (err && err.httpStatus === 401) {
+        if (typeof ctx.onUnauthorized === 'function') {
+          ctx.onUnauthorized(err);
+          return;
+        }
+        if (typeof window !== 'undefined' && typeof window.__mmwxShowLogin === 'function') {
+          window.__mmwxShowLogin();
+          return;
+        }
+      }
       showToast(err?.message || '加载失败', true);
     } finally {
       state.loading = false;

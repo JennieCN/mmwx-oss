@@ -498,6 +498,17 @@ export function render(container, ctx = {}) {
         };
         if (isEdit) {
           payload.id = existing.id;
+          // 保留套餐中未在基础表单展示的高级配置字段，避免全量 UPDATE 覆盖清零
+          if (existing?.reset_day != null) payload.reset_day = existing.reset_day;
+          if (existing?.reset_day_mode != null) payload.reset_day_mode = existing.reset_day_mode;
+          if (existing?.ip_limit != null) payload.ip_limit = existing.ip_limit;
+          if (existing?.ip_over_limit_action != null) payload.ip_over_limit_action = existing.ip_over_limit_action;
+          if (existing?.sort_order != null) payload.sort_order = existing.sort_order;
+          if (existing?.node_multipliers != null) payload.node_multipliers = existing.node_multipliers;
+          if (existing?.node_name_overrides != null) payload.node_name_overrides = existing.node_name_overrides;
+          if (existing?.node_name_override_enabled != null) {
+            payload.node_name_override_enabled = Boolean(existing.node_name_override_enabled);
+          }
           await callAdmin('9b9530c8dc1ccf0f', payload);
         } else {
           await callAdmin('43fefbe6737f2b43', payload);

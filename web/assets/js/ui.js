@@ -59,6 +59,23 @@ export function closeModal() {
   }
 }
 
+export function dismissAllModals() {
+  closeModal();
+  if (typeof document !== 'undefined') {
+    document
+      .querySelectorAll('.ui-modal-backdrop, .f3-modal-backdrop, .f4-modal-backdrop')
+      .forEach((el) => el.remove());
+  }
+}
+
+const CREDENTIAL_401_RE = /(invalid\s+(current\s+)?password|invalid\s+credentials|invalid\s+(2fa|totp|recovery)|wrong\s+password|密码错误|验证码错误|恢复码无效)/i;
+
+export function isAuthExpiredError(err) {
+  if (!err || Number(err.httpStatus) !== 401) return false;
+  const msg = typeof err.message === 'string' ? err.message : '';
+  return !CREDENTIAL_401_RE.test(msg);
+}
+
 export function openModal({
   title = '提示',
   content = '',
@@ -123,6 +140,15 @@ export function openModal({
       try {
         const res = await onOk(body);
         if (res !== false) closeModal();
+      } catch (err) {
+        if (isAuthExpiredError(err)) {
+          closeModal();
+          if (typeof window !== 'undefined' && typeof window.__mmwxShowLogin === 'function') {
+            window.__mmwxShowLogin();
+          }
+          return;
+        }
+        toast(err?.message || String(err || '操作失败'), 'error');
       } finally {
         if (okBtn.isConnected) {
           okBtn.disabled = false;

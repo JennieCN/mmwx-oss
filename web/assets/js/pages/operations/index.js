@@ -249,20 +249,25 @@ export function render(container, ctx = {}) {
     });
   }
 
+  let loadSeq = 0;
+
   async function loadCurrentTab() {
     if (!client) {
       bodyEl.replaceChildren(emptyState('未连接 RPC 客户端'));
       return;
     }
+    const seq = ++loadSeq;
+    const tab = state.tab;
     state.loading = true;
     state.error = '';
     bodyEl.replaceChildren(skeleton(5));
     try {
-      if (state.tab === 'announcements') {
+      if (tab === 'announcements') {
         const [listRes, cfgRes] = await Promise.all([
           client.call(OPS.LIST_ANNOUNCEMENTS),
           client.call(OPS.GET_ANNOUNCEMENT_CFG),
         ]);
+        if (seq !== loadSeq) return;
         state.announcements = listRes?.announcements || [];
         state.annConfig = {
           types: cfgRes?.types || [],
@@ -270,23 +275,30 @@ export function render(container, ctx = {}) {
           official_probe: Boolean(cfgRes?.official_probe),
           config: cfgRes?.config || {},
         };
-      } else if (state.tab === 'assignments') {
+      } else if (tab === 'assignments') {
         const q = state.assignmentUserFilter ? `username=${encodeURIComponent(state.assignmentUserFilter)}` : undefined;
         const res = await client.call(OPS.LIST_ASSIGNMENTS, null, q ? { q } : {});
+        if (seq !== loadSeq) return;
         state.assignments = res?.assignments || [];
-      } else if (state.tab === 'custom_rules') {
+      } else if (tab === 'custom_rules') {
         const res = await client.call(OPS.LIST_CUSTOM_RULES, null, { scope: 'user' });
+        if (seq !== loadSeq) return;
         state.customRules = res?.custom_rules || [];
-      } else if (state.tab === 'subscribe_files') {
+      } else if (tab === 'subscribe_files') {
         const res = await client.call(OPS.LIST_SUBSCRIBE_FILES, null, { scope: 'user' });
+        if (seq !== loadSeq) return;
         state.subscribeFiles = res?.subscribe_files || [];
       }
+      if (seq !== loadSeq) return;
       renderBody();
     } catch (err) {
+      if (seq !== loadSeq) return;
       handleErr(err);
       bodyEl.replaceChildren(errorState(state.error, loadCurrentTab));
     } finally {
-      state.loading = false;
+      if (seq === loadSeq) {
+        state.loading = false;
+      }
     }
   }
 

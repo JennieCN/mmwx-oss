@@ -481,9 +481,9 @@ export function render(container, ctx = {}) {
             </div>
           </div>
           <div class="f3-form-group">
-            <label class="f3-label">凭据配置 (JSON)</label>
-            <textarea class="f3-textarea" name="credentials" placeholder='{"api_token": "..."}'>${escapeHtml(
-              existing?.credentials ? (typeof existing.credentials === 'string' ? existing.credentials : JSON.stringify(existing.credentials, null, 2)) : '{}',
+            <label class="f3-label">凭据配置 (JSON)${isEdit ? ' — 留空保留现有凭据' : ''}</label>
+            <textarea class="f3-textarea" name="credentials" placeholder='${isEdit ? '留空则保留现有凭据，修改请填写合法 JSON' : '{"api_token": "..."}'}'>${escapeHtml(
+              existing?.credentials ? (typeof existing.credentials === 'string' ? existing.credentials : JSON.stringify(existing.credentials, null, 2)) : (isEdit ? '' : '{}'),
             )}</textarea>
           </div>
           <div id="f3-dns-err"></div>
@@ -509,20 +509,23 @@ export function render(container, ctx = {}) {
       btn.textContent = '处理中…';
       try {
         const fd = new FormData(form);
+        const rawCreds = String(fd.get('credentials') ?? '').trim();
         const payload = buildDnsProviderPayload({
           name: fd.get('name'),
           provider_type: fd.get('provider_type'),
-          credentials: fd.get('credentials'),
+          credentials: rawCreds,
         }, { partial: isEdit });
 
         if (isEdit) {
           const id = Number(existing.id);
-          await client.call(CERTS_OPS.UPDATE_DNS_PROVIDER, payload, {
+          // 留空凭据时发送空字符串，后端 COALESCE(NULLIF(?, ''), credentials) 将保留现有凭据而不覆盖
+          const reqPayload = rawCreds === '' ? { ...payload, credentials: '' } : payload;
+          await client.call(CERTS_OPS.UPDATE_DNS_PROVIDER, reqPayload, {
             scope: 'admin',
             p: [id],
             q: { id },
           });
-          localDnsPatches.push({ id, ...payload });
+          localDnsPatches.push(rawCreds === '' ? { id, name: payload.name, provider_type: payload.provider_type } : { id, ...payload });
           showToast('DNS 提供商已更新');
         } else {
           const res = await client.call(CERTS_OPS.CREATE_DNS_PROVIDER, payload, { scope: 'admin' });
@@ -697,8 +700,14 @@ export function render(container, ctx = {}) {
     `;
 
     container.querySelector('.f3-search')?.addEventListener('input', (e) => {
+      const pos = e.target.selectionStart;
       searchQuery = e.target.value;
       draw();
+      const nextInput = container.querySelector('.f3-search');
+      if (nextInput) {
+        nextInput.focus();
+        if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
+      }
     });
     container.querySelector('[data-action="upload"]')?.addEventListener('click', openUploadModal);
     container.querySelector('[data-action="acme"]')?.addEventListener('click', openAcmeModal);

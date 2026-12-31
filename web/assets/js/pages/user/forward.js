@@ -89,7 +89,11 @@ export async function render(container, ctx) {
             label: '详情',
             onClick: async () => {
               try {
-                const detailRes = await client.call(`${OPS.DETAIL}!${row.node_id}`, null, { scope: 'user' });
+                const detailRes = await client.call(OPS.DETAIL, null, {
+                  scope: 'user',
+                  p: [row.node_id],
+                  q: { node_id: String(row.node_id) },
+                });
                 const detail = detailRes?.data || row;
                 openModal({
                   title: `转发规则详情 #${row.node_id}`,
@@ -110,7 +114,11 @@ export async function render(container, ctx) {
                 content: `<p>确定要删除规则 <strong>#${escapeHtml(row.node_id)}</strong>（端口 ${escapeHtml(row.port)}）吗？</p>`,
                 okText: '确认删除',
                 onOk: async () => {
-                  await client.call(`${OPS.DELETE}!${row.node_id}`, null, { scope: 'user' });
+                  await client.call(OPS.DELETE, null, {
+                    scope: 'user',
+                    p: [row.node_id],
+                    q: { node_id: String(row.node_id) },
+                  });
                   toast('转发规则已删除', 'success');
                   ctx.refresh();
                   return true;
@@ -155,7 +163,12 @@ export async function render(container, ctx) {
       suggestBtn.textContent = '推荐端口';
       suggestBtn.addEventListener('click', async () => {
         try {
-          const r = await client.call(`${OPS.SUGGEST_PORT}!${chainSelect.value}`, null, { scope: 'user' });
+          const cid = Number(chainSelect.value);
+          const r = await client.call(OPS.SUGGEST_PORT, null, {
+            scope: 'user',
+            p: [cid],
+            q: { chain_id: String(cid) },
+          });
           const p = r?.data?.port || r?.data?.suggested_port;
           if (p) portInput.value = String(p);
         } catch (e) {

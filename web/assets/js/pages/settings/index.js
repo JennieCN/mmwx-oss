@@ -145,24 +145,31 @@ function makeCheckbox(name, labelText, checked = false) {
   return { wrapper: label, input };
 }
 
-async function callSave(client, op, payload, btn, okMsg = '设置已保存') {
+async function callSaveBatch(btn, runFn, okMsg = '设置已保存') {
   const prev = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
     btn.textContent = '处理中…';
   }
   try {
-    await client.call(op, payload, { scope: 'admin' });
+    await runFn();
     toast(okMsg, 'success');
   } catch (err) {
+    if (err && err.httpStatus === 401 && typeof window !== 'undefined' && typeof window.__mmwxShowLogin === 'function') {
+      window.__mmwxShowLogin();
+      return;
+    }
     toast(err?.message || '保存失败', 'error');
-    throw err;
   } finally {
     if (btn && btn.isConnected) {
       btn.disabled = false;
       btn.textContent = prev;
     }
   }
+}
+
+async function callSave(client, op, payload, btn, okMsg = '设置已保存') {
+  return callSaveBatch(btn, () => client.call(op, payload, { scope: 'admin' }), okMsg);
 }
 
 async function renderGeneralTab(panel, client) {
@@ -213,20 +220,24 @@ async function renderGeneralTab(panel, client) {
 
   brandCard.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await callSave(
-      client,
-      OPS.SAVE_BRANDING,
-      {
-        site_title: siteTitleInput.value.trim(),
-        brand_title: brandTitleInput.value.trim(),
-        site_description: siteDescInput.value.trim(),
-        logo_url: brand.logo_url || '',
-        icon_url: brand.icon_url || '',
-      },
+    await callSaveBatch(
       brandBtn,
+      async () => {
+        await client.call(
+          OPS.SAVE_BRANDING,
+          {
+            site_title: siteTitleInput.value.trim(),
+            brand_title: brandTitleInput.value.trim(),
+            site_description: siteDescInput.value.trim(),
+            logo_url: brand.logo_url || '',
+            icon_url: brand.icon_url || '',
+          },
+          { scope: 'admin' },
+        );
+        await client.call(OPS.SAVE_THEME, { default_theme: themeSelect.value, theme: themeSelect.value }, { scope: 'admin' });
+      },
       '站点与品牌设置已保存',
     );
-    await client.call(OPS.SAVE_THEME, { default_theme: themeSelect.value, theme: themeSelect.value }, { scope: 'admin' });
   });
 
   // 卡片 2：主控地址与通用开关
@@ -253,20 +264,24 @@ async function renderGeneralTab(panel, client) {
 
   urlCard.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await callSave(
-      client,
-      OPS.SAVE_MASTER_URL,
-      {
-        master_url: masterUrlInput.value.trim(),
-        subscription_url: subUrlInput.value.trim(),
-      },
+    await callSaveBatch(
       urlBtn,
+      async () => {
+        await client.call(
+          OPS.SAVE_MASTER_URL,
+          {
+            master_url: masterUrlInput.value.trim(),
+            subscription_url: subUrlInput.value.trim(),
+          },
+          { scope: 'admin' },
+        );
+        await Promise.all([
+          client.call(OPS.SAVE_SHORT_LINK, { enable_short_link: shortCheck.input.checked }, { scope: 'admin' }),
+          client.call(OPS.SAVE_CDN, { enabled: cdnCheck.input.checked }, { scope: 'admin' }),
+        ]);
+      },
       '主控地址与开关已保存',
     );
-    await Promise.all([
-      client.call(OPS.SAVE_SHORT_LINK, { enable_short_link: shortCheck.input.checked }, { scope: 'admin' }),
-      client.call(OPS.SAVE_CDN, { enabled: cdnCheck.input.checked }, { scope: 'admin' }),
-    ]);
   });
 
   const grid = document.createElement('div');
@@ -302,17 +317,17 @@ async function renderSecurityTab(panel, client, reloadTab) {
   policyCard.append(httpsCheck.wrapper, encCheck.wrapper, silentCheck.wrapper, saveBtn);
   policyCard.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await callSave(
-      client,
-      OPS.SAVE_HTTPS,
-      { external_https: httpsCheck.input.checked },
+    await callSaveBatch(
       saveBtn,
+      async () => {
+        await client.call(OPS.SAVE_HTTPS, { external_https: httpsCheck.input.checked }, { scope: 'admin' });
+        await Promise.all([
+          client.call(OPS.SAVE_ENCRYPTION, { require_encryption: encCheck.input.checked }, { scope: 'admin' }),
+          client.call(OPS.SAVE_SILENT, { silent_mode: silentCheck.input.checked }, { scope: 'admin' }),
+        ]);
+      },
       '安全策略已保存',
     );
-    await Promise.all([
-      client.call(OPS.SAVE_ENCRYPTION, { require_encryption: encCheck.input.checked }, { scope: 'admin' }),
-      client.call(OPS.SAVE_SILENT, { silent_mode: silentCheck.input.checked }, { scope: 'admin' }),
-    ]);
   });
 
   // IP 封禁卡片
@@ -335,16 +350,24 @@ async function renderSecurityTab(panel, client, reloadTab) {
       columns: [
         { key: 'ip', label: 'IP 地址' },
         { key: 'reason', label: '原因' },
-        { key: 'created_at', label: '封禁时间' },
+        { key: 'banned_at', label: '封禁时间', render: (v, r) => escapeHtml(v || r?.created_at || '-') },
       ],
       rows: bans,
       actions: (row) => [
         {
           label: '解封',
           onClick: async () => {
-            await client.call(`${OPS.DELETE_BAN}!${encodeURIComponent(row.ip)}`, null, { scope: 'admin' });
-            toast(`已解封 ${row.ip}`, 'success');
-            reloadTab();
+            try {
+              await client.call(OPS.DELETE_BAN, null, { scope: 'admin', p: [row.ip], q: { ip: row.ip } });
+              toast(`已解封 ${row.ip}`, 'success');
+              reloadTab();
+            } catch (err) {
+              if (err?.httpStatus === 401 && typeof window !== 'undefined' && typeof window.__mmwxShowLogin === 'function') {
+                window.__mmwxShowLogin();
+                return;
+              }
+              toast(err?.message || '解封失败', 'error');
+            }
           },
         },
       ],
@@ -358,9 +381,17 @@ async function renderSecurityTab(panel, client, reloadTab) {
     const ip = String(fd.get('ip') || '').trim();
     const reason = String(fd.get('reason') || '').trim();
     if (!ip) return;
-    await client.call(OPS.CREATE_BAN, { ip, reason }, { scope: 'admin' });
-    toast(`已封禁 ${ip}`, 'success');
-    reloadTab();
+    try {
+      await client.call(OPS.CREATE_BAN, { ip, reason }, { scope: 'admin' });
+      toast(`已封禁 ${ip}`, 'success');
+      reloadTab();
+    } catch (err) {
+      if (err?.httpStatus === 401 && typeof window !== 'undefined' && typeof window.__mmwxShowLogin === 'function') {
+        window.__mmwxShowLogin();
+        return;
+      }
+      toast(err?.message || '封禁失败', 'error');
+    }
   });
 
   // 登录锁定卡片
@@ -384,9 +415,17 @@ async function renderSecurityTab(panel, client, reloadTab) {
           onClick: async () => {
             const kind = row.username ? 'user' : 'ip';
             const key = row.username || row.ip;
-            await client.call(`${OPS.DELETE_LOCK}!${kind}/${encodeURIComponent(key)}`, null, { scope: 'admin' });
-            toast('已解除登录锁定', 'success');
-            reloadTab();
+            try {
+              await client.call(OPS.DELETE_LOCK, null, { scope: 'admin', p: [kind, key] });
+              toast('已解除登录锁定', 'success');
+              reloadTab();
+            } catch (err) {
+              if (err?.httpStatus === 401 && typeof window !== 'undefined' && typeof window.__mmwxShowLogin === 'function') {
+                window.__mmwxShowLogin();
+                return;
+              }
+              toast(err?.message || '解锁失败', 'error');
+            }
           },
         },
       ],
@@ -524,24 +563,24 @@ async function renderNetworkTab(panel, client) {
   );
   netCard.addEventListener('submit', async (e) => {
     e.preventDefault();
-    await callSave(
-      client,
-      OPS.SAVE_FORWARD_SETTINGS,
-      { hide_exit_nodes: hideExitCheck.input.checked },
+    await callSaveBatch(
       saveNetBtn,
+      async () => {
+        await client.call(OPS.SAVE_FORWARD_SETTINGS, { hide_exit_nodes: hideExitCheck.input.checked }, { scope: 'admin' });
+        await Promise.all([
+          client.call(
+            OPS.SAVE_INTERVALS,
+            {
+              status_poll_seconds: Number(pollInput.value || 30),
+              traffic_sync_seconds: Number(syncInput.value || 60),
+            },
+            { scope: 'admin' },
+          ),
+          client.call(OPS.SAVE_LICENSE, { license_key: licInput.value.trim() }, { scope: 'admin' }),
+        ]);
+      },
       '网络与许可设置已保存',
     );
-    await Promise.all([
-      client.call(
-        OPS.SAVE_INTERVALS,
-        {
-          status_poll_seconds: Number(pollInput.value || 30),
-          traffic_sync_seconds: Number(syncInput.value || 60),
-        },
-        { scope: 'admin' },
-      ),
-      client.call(OPS.SAVE_LICENSE, { license_key: licInput.value.trim() }, { scope: 'admin' }),
-    ]);
   });
 
   const probeCard = document.createElement('form');
@@ -712,8 +751,11 @@ export async function render(container, ctx) {
 
   const tabsEl = container.querySelector('[data-role="settings-tabs"]');
   const panelEl = container.querySelector('[data-role="settings-panel"]');
+  let loadSeq = 0;
 
   async function loadTab() {
+    const seq = ++loadSeq;
+    const tabId = activeTab;
     tabsEl.innerHTML = '';
     for (const tab of SETTING_TABS) {
       const btn = document.createElement('button');
@@ -732,14 +774,25 @@ export async function render(container, ctx) {
     panelEl.innerHTML = '';
     panelEl.appendChild(skeleton(4));
 
+    const stage = document.createElement('div');
     try {
-      if (activeTab === 'general') await renderGeneralTab(panelEl, client);
-      else if (activeTab === 'security') await renderSecurityTab(panelEl, client, loadTab);
-      else if (activeTab === 'notify') await renderNotifyTab(panelEl, client);
-      else if (activeTab === 'network') await renderNetworkTab(panelEl, client);
-      else if (activeTab === 'logs') await renderLogsTab(panelEl, client, loadTab);
+      if (tabId === 'general') await renderGeneralTab(stage, client);
+      else if (tabId === 'security') await renderSecurityTab(stage, client, loadTab);
+      else if (tabId === 'notify') await renderNotifyTab(stage, client);
+      else if (tabId === 'network') await renderNetworkTab(stage, client);
+      else if (tabId === 'logs') await renderLogsTab(stage, client, loadTab);
+      if (seq !== loadSeq) return;
+      panelEl.innerHTML = '';
+      panelEl.append(...stage.childNodes);
     } catch (err) {
-      if (err && err.httpStatus === 401) throw err;
+      if (seq !== loadSeq) return;
+      if (err && err.httpStatus === 401) {
+        if (typeof ctx.onUnauthorized === 'function') {
+          ctx.onUnauthorized(err);
+          return;
+        }
+        throw err;
+      }
       panelEl.innerHTML = '';
       panelEl.appendChild(errorState(err?.message || '设置加载失败', loadTab));
     }

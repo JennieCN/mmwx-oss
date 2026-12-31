@@ -217,34 +217,41 @@ export function render(container, ctx = {}) {
     });
   }
 
+  let loadSeq = 0;
+
   async function loadCurrentTab() {
     if (!client) {
       bodyEl.replaceChildren(emptyState('未连接 RPC 客户端'));
       return;
     }
+    const seq = ++loadSeq;
+    const tab = state.tab;
     state.error = '';
     bodyEl.replaceChildren(skeleton(5));
     try {
-      if (state.tab === 'speed_testers') {
+      if (tab === 'speed_testers') {
         const [tRes, pRes] = await Promise.all([
           client.call(OPS.LIST_TESTERS_NODES),
           client.call(OPS.GET_PROBE_STATUS),
         ]);
+        if (seq !== loadSeq) return;
         state.testers = tRes?.speed_testers || tRes?.items || [];
         state.probeItems = pRes?.items || [];
         state.probeEnabled = Boolean(pRes?.enabled);
-      } else if (state.tab === 'forward_engine') {
+      } else if (tab === 'forward_engine') {
         const [eRes, rtRes] = await Promise.all([
           client.call(OPS.GET_ENGINE_STATUS, null, { p: [state.chainId] }),
           client.call(OPS.GET_ENTRY_REALTIME, null, { p: [state.chainId] }),
         ]);
+        if (seq !== loadSeq) return;
         state.engineStatus = eRes || {};
         state.entryRealtime = rtRes || {};
-      } else if (state.tab === 'xray_snapshots') {
+      } else if (tab === 'xray_snapshots') {
         const opts = state.snapshotServerId > 0 ? { p: [state.snapshotServerId], q: 'with_config=true' } : { q: 'with_config=true' };
         const res = await client.call(OPS.LIST_XRAY_SNAPSHOTS, null, opts);
+        if (seq !== loadSeq) return;
         state.snapshots = res?.items || [];
-      } else if (state.tab === 'agent_config') {
+      } else if (tab === 'agent_config') {
         const [aMiu, uMiu, upg, logEn, logFiles] = await Promise.all([
           client.call(OPS.ADMIN_GET_MIU),
           client.call(OPS.USER_GET_MIU, null, { scope: 'user' }),
@@ -252,14 +259,17 @@ export function render(container, ctx = {}) {
           client.call(OPS.GET_LOG_ENABLED),
           client.call(OPS.LIST_AGENT_LOGS, null, { p: [state.agentLogServerId] }),
         ]);
+        if (seq !== loadSeq) return;
         state.miuAdminFilter = aMiu?.filter || '';
         state.miuUserEnabled = Boolean(uMiu?.enabled);
         state.autoUpgrade = Boolean(upg?.enabled);
         state.logEnabled = Boolean(logEn?.agent_log_enabled);
         state.agentLogFiles = logFiles?.files || [];
       }
+      if (seq !== loadSeq) return;
       renderBody();
     } catch (err) {
+      if (seq !== loadSeq) return;
       handleErr(err);
       bodyEl.replaceChildren(errorState(state.error, loadCurrentTab));
     }
@@ -455,7 +465,7 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-rotate-key]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.ROTATE_ENGINE_KEY, {}, { p: [state.chainId] });
+        await client.call(OPS.ROTATE_ENGINE_KEY, null, { p: [state.chainId], q: { chain_id: String(state.chainId) } });
         notify('转发引擎密钥已轮换', 'success');
       } catch (err) {
         handleErr(err);
@@ -463,7 +473,11 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-eng-on]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.TOGGLE_ENGINE_NODE, { node_id: Number(card.querySelector('[data-eng-node]').value || 0), enabled: true }, { p: [state.chainId] });
+        await client.call(
+          OPS.TOGGLE_ENGINE_NODE,
+          { params: [state.chainId], node_id: Number(card.querySelector('[data-eng-node]').value || 0), enabled: true },
+          { p: [state.chainId], q: { chain_id: String(state.chainId) } },
+        );
         notify('节点已启用', 'success');
       } catch (err) {
         handleErr(err);
@@ -471,7 +485,11 @@ export function render(container, ctx = {}) {
     });
     card.querySelector('[data-eng-off]').addEventListener('click', async () => {
       try {
-        await client.call(OPS.TOGGLE_ENGINE_NODE, { node_id: Number(card.querySelector('[data-eng-node]').value || 0), enabled: false }, { p: [state.chainId] });
+        await client.call(
+          OPS.TOGGLE_ENGINE_NODE,
+          { params: [state.chainId], node_id: Number(card.querySelector('[data-eng-node]').value || 0), enabled: false },
+          { p: [state.chainId], q: { chain_id: String(state.chainId) } },
+        );
         notify('节点已停用', 'success');
       } catch (err) {
         handleErr(err);
@@ -482,10 +500,11 @@ export function render(container, ctx = {}) {
         await client.call(
           OPS.ACTION_ENTRY_REALTIME,
           {
+            params: [state.chainId],
             server_id: Number(card.querySelector('[data-ent-srv]').value || 0),
             action: card.querySelector('[data-ent-act]').value.trim(),
           },
-          { p: [state.chainId] },
+          { p: [state.chainId], q: { chain_id: String(state.chainId) } },
         );
         notify('入口动作已执行', 'success');
         await loadCurrentTab();
@@ -519,7 +538,7 @@ export function render(container, ctx = {}) {
     card.querySelector('[data-rec-master]').addEventListener('click', async () => {
       try {
         const sid = Number(card.querySelector('[data-snap-sid]').value || 0);
-        await client.call(OPS.RECOVERY_APPLY_MASTER, {}, { p: [sid] });
+        await client.call(OPS.RECOVERY_APPLY_MASTER, null, { p: [sid], q: { server_id: String(sid) } });
         notify('已触发应用主控配置', 'success');
       } catch (err) {
         handleErr(err);
@@ -528,7 +547,7 @@ export function render(container, ctx = {}) {
     card.querySelector('[data-rec-agent]').addEventListener('click', async () => {
       try {
         const sid = Number(card.querySelector('[data-snap-sid]').value || 0);
-        await client.call(OPS.RECOVERY_ACCEPT_AGENT, {}, { p: [sid] });
+        await client.call(OPS.RECOVERY_ACCEPT_AGENT, null, { p: [sid], q: { server_id: String(sid) } });
         notify('已触发接受 Agent 配置', 'success');
       } catch (err) {
         handleErr(err);
@@ -548,7 +567,7 @@ export function render(container, ctx = {}) {
               label: '应用快照',
               onClick: async (r) => {
                 try {
-                  await client.call(OPS.APPLY_XRAY_SNAPSHOT, {}, { p: [r.id] });
+                  await client.call(OPS.APPLY_XRAY_SNAPSHOT, null, { p: [r.id], q: { snapshot_id: String(r.id) } });
                   notify(`快照 #${r.id} 已标记应用`, 'success');
                   await loadCurrentTab();
                 } catch (err) {
