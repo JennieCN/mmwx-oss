@@ -22,8 +22,21 @@ func (s *Service) registerFederationOps(reg *rpc.Registry) {
 	reg.Register(rpc.ScopeAdmin, "ef1f37af79c57e69", s.handleChangeFederationOwnerURL)
 }
 
+var sharedFederationHTTPClient = &http.Client{
+	Timeout: 5 * time.Second,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 5 * time.Second,
+		ForceAttemptHTTP2:     true,
+	},
+}
+
 func federationHTTPClient() *http.Client {
-	return &http.Client{Timeout: 5 * time.Second}
+	return sharedFederationHTTPClient
 }
 
 func (s *Service) handleListFederatedPackages(req *rpc.Request) (any, error) {

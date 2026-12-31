@@ -94,8 +94,19 @@ type ForwardSyncer struct {
 // NewForwardSyncer creates a ForwardSyncer with SPEC-5 defaults (8 concurrency, 3 retries, 10s timeout).
 func NewForwardSyncer(db *sql.DB) *ForwardSyncer {
 	return &ForwardSyncer{
-		DB:             db,
-		Client:         &http.Client{Timeout: DefaultPushTimeout},
+		DB: db,
+		Client: &http.Client{
+			Timeout: DefaultPushTimeout,
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				MaxIdleConns:          128,
+				MaxIdleConnsPerHost:   16,
+				IdleConnTimeout:       90 * time.Second,
+				TLSHandshakeTimeout:   5 * time.Second,
+				ResponseHeaderTimeout: DefaultPushTimeout,
+				ForceAttemptHTTP2:     true,
+			},
+		},
 		MaxConcurrency: MaxForwardSyncConcurrency,
 		MaxRetries:     DefaultPushRetries,
 		RetryBackoff:   100 * time.Millisecond,

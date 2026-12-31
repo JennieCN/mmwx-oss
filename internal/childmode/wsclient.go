@@ -178,9 +178,10 @@ func (c *WSClient) Run(ctx context.Context) error {
 		}
 
 		c.reconnectCount.Add(1)
-		c.logger.Printf("ws session ended (%v); reconnecting in %s", err, backoff)
+		sleepFor := jitterDuration(backoff)
+		c.logger.Printf("ws session ended (%v); reconnecting in %s", err, sleepFor)
 
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(sleepFor)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -193,6 +194,21 @@ func (c *WSClient) Run(ctx context.Context) error {
 			backoff = c.maxBackoff
 		}
 	}
+}
+
+// jitterDuration applies ±25% random jitter to prevent reconnect thundering herds.
+func jitterDuration(base time.Duration) time.Duration {
+	if base <= 0 {
+		return base
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return base
+	}
+	// Map to [0.75, 1.25] of base
+	frac := float64(binary.LittleEndian.Uint64(b[:])%10000) / 10000.0
+	factor := 0.75 + frac*0.5
+	return time.Duration(float64(base) * factor)
 }
 
 func (c *WSClient) runSession(ctx context.Context, backoff *time.Duration) error {

@@ -314,19 +314,28 @@ func (s *Server) handleTraffic(ctx context.Context, conn *AgentConn, p TrafficPa
 	}
 
 	if s.db != nil && len(p.AutoLimitEvents) > 0 {
-		for _, ev := range p.AutoLimitEvents {
-			ts := ev.Timestamp
-			if ts == 0 {
-				ts = s.now().Unix()
-			}
-			_, _ = s.db.ExecContext(ctx, `
+		if tx, err := s.db.BeginTx(ctx, nil); err == nil {
+			stmt, prepErr := tx.PrepareContext(ctx, `
 				INSERT INTO auto_limit_events (
 					server_id, server_name, username, email, event, rule, metric,
 					observed, threshold, action, value, until_unix, reason, ts_unix
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				conn.ServerID, conn.ServerName, ev.Username, ev.Email, ev.Event, ev.Rule, ev.Metric,
-				ev.Observed, ev.Threshold, ev.Action, ev.Value, ev.Until, ev.Reason, ts,
-			)
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			if prepErr == nil {
+				for _, ev := range p.AutoLimitEvents {
+					ts := ev.Timestamp
+					if ts == 0 {
+						ts = s.now().Unix()
+					}
+					_, _ = stmt.ExecContext(ctx,
+						conn.ServerID, conn.ServerName, ev.Username, ev.Email, ev.Event, ev.Rule, ev.Metric,
+						ev.Observed, ev.Threshold, ev.Action, ev.Value, ev.Until, ev.Reason, ts,
+					)
+				}
+				_ = stmt.Close()
+				_ = tx.Commit()
+			} else {
+				_ = tx.Rollback()
+			}
 		}
 	}
 }
