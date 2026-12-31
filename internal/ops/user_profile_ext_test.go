@@ -52,6 +52,10 @@ func TestUserProfileExt(t *testing.T) {
 	if _, err := callRPC(t, reg, rpc.ScopeUser, "cd9ee14775a0b076", userSess, map[string]any{"nickname": "Alice N"}, nil); err != nil {
 		t.Fatalf("put profile: %v", err)
 	}
+	// Password change via post-profile must require current_password.
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "8da7193b7bd1998f", userSess, map[string]any{"new_password": "newpass123!"}, nil); err == nil {
+		t.Fatal("expected passwordless post-profile password update to fail")
+	}
 
 	// Renewal request roundtrip.
 	if _, err := callRPC(t, reg, rpc.ScopeUser, "4e318111786ea323", userSess, map[string]any{"package_id": 1, "renew_days": 30, "passphrase": "secret"}, nil); err != nil {

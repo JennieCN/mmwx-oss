@@ -519,8 +519,9 @@ func (s *Service) handleUserPostProfile(req *rpc.Request) (any, error) {
 		return nil, err
 	}
 	var body struct {
-		NewPassword string `json:"new_password"`
-		Password    string `json:"password"`
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+		Password        string `json:"password"`
 	}
 	if err := decodeBody(req, &body); err != nil {
 		return nil, err
@@ -532,11 +533,26 @@ func (s *Service) handleUserPostProfile(req *rpc.Request) (any, error) {
 	if pw == "" {
 		return s.handleUserPutProfile(req)
 	}
+	if body.CurrentPassword == "" {
+		return nil, badRequest("current_password is required")
+	}
+	ctx := reqContext(req)
+	var passwordHash string
+	err := s.Store.DB.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE username = ?`, req.Session.Username).Scan(&passwordHash)
+	if err == sql.ErrNoRows {
+		return nil, notFound("user not found")
+	}
+	if err != nil {
+		return nil, internalError(err)
+	}
+	if !auth.VerifyPassword(passwordHash, body.CurrentPassword) {
+		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid current password"})
+	}
 	hash, err := auth.HashPassword(pw)
 	if err != nil {
 		return nil, internalError(err)
 	}
-	if _, err := s.Store.DB.ExecContext(reqContext(req), `UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, hash, req.Session.Username); err != nil {
+	if _, err := s.Store.DB.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, hash, req.Session.Username); err != nil {
 		return nil, internalError(err)
 	}
 	return map[string]any{"ok": true}, nil

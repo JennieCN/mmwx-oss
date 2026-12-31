@@ -128,6 +128,42 @@ func (s *Server) opAuthLogin(req *rpc.Request) (any, error) {
 		}
 	}
 
+	// 若用户开启了两步验证 (2FA)，撤销刚签发的会话并下发短期 pending token，强制完成二次校验后再签发正式会话。
+	var totpEnabled int
+	var totpSecret string
+	if err := s.db.QueryRowContext(req.Context,
+		`SELECT COALESCE(totp_enabled, 0), COALESCE(totp_secret, '') FROM users WHERE username = ?`,
+		user.Username,
+	).Scan(&totpEnabled, &totpSecret); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		_ = s.authMgr.DeleteSession(req.Context, sess.Token)
+		return nil, err
+	}
+	if totpEnabled != 0 && strings.TrimSpace(totpSecret) != "" {
+		_ = s.authMgr.DeleteSession(req.Context, sess.Token)
+		twoFactorToken, err := auth.GenerateToken()
+		if err != nil {
+			return nil, err
+		}
+		pendingVal, err := json.Marshal(map[string]any{
+			"username":   user.Username,
+			"expires_at": time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.db.ExecContext(req.Context,
+			`INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+			"2fa_pending:"+twoFactorToken, string(pendingVal),
+		); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"requires_2fa":     true,
+			"two_factor_token": twoFactorToken,
+			"username":         user.Username,
+		}, nil
+	}
+
 	return map[string]any{
 		"token":      sess.Token,
 		"expires_at": sess.ExpiresAt.UTC().Format(time.RFC3339Nano),
