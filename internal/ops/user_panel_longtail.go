@@ -142,17 +142,161 @@ func (s *Service) handlePublicDomainCheck(req *rpc.Request) (any, error) {
 	}, nil
 }
 
+const (
+	max2FAAttemptsPerToken = 5
+	max2FAUserFailures     = 5
+	max2FAIPFailures       = 10
+	twoFAFailureWindow     = 15 * time.Minute
+)
+
+type twoFAPendingRecord struct {
+	Username  string `json:"username"`
+	ExpiresAt string `json:"expires_at"`
+	Attempts  int    `json:"attempts"`
+}
+
 type resolved2FAUser struct {
-	UserID       int64
-	Username     string
-	Email        string
-	Nickname     string
-	AvatarURL    string
-	Role         string
-	TotpSecret   string
-	TotpEnabled  int
-	RecoveryJSON string
-	PendingKey   string
+	UserID        int64
+	Username      string
+	Email         string
+	Nickname      string
+	AvatarURL     string
+	Role          string
+	TotpSecret    string
+	TotpEnabled   int
+	RecoveryJSON  string
+	PendingKey    string
+	PendingRecord *twoFAPendingRecord
+	PendingRaw    string
+}
+
+func twoFAClientIP(req *rpc.Request) string {
+	if req != nil {
+		if ip := strings.TrimSpace(req.ClientIP); ip != "" {
+			return ip
+		}
+	}
+	return "127.0.0.1"
+}
+
+func twoFARateLimitError() error {
+	return rpc.NewStatusError(429, map[string]any{"error": "too many 2FA attempts, please try again later"})
+}
+
+func (s *Service) countRecent2FAFailures(ctx context.Context, ip, username string) (ipCount, userCount int, err error) {
+	cutoff := time.Now().UTC().Add(-twoFAFailureWindow).Format("2006-01-02 15:04:05")
+	if ip != "" {
+		if err = s.Store.DB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM security_events WHERE kind IN ('2fa_fail', '2fa_locked') AND ip = ? AND at >= ?`,
+			ip, cutoff,
+		).Scan(&ipCount); err != nil {
+			return 0, 0, err
+		}
+	}
+	if username != "" {
+		if err = s.Store.DB.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM security_events WHERE kind IN ('2fa_fail', '2fa_locked') AND username = ? AND at >= ?`,
+			username, cutoff,
+		).Scan(&userCount); err != nil {
+			return 0, 0, err
+		}
+	}
+	return ipCount, userCount, nil
+}
+
+func (s *Service) is2FARateLimited(ctx context.Context, ip, username string) (bool, error) {
+	ipCount, userCount, err := s.countRecent2FAFailures(ctx, ip, username)
+	if err != nil {
+		return false, err
+	}
+	if ip != "" && ipCount >= max2FAIPFailures {
+		return true, nil
+	}
+	if username != "" && userCount >= max2FAUserFailures {
+		return true, nil
+	}
+	return false, nil
+}
+
+func (s *Service) incrementPending2FAAttempts(ctx context.Context, u *resolved2FAUser) (attempts int, locked bool) {
+	if u == nil || u.PendingKey == "" || s.Store == nil || s.Store.DB == nil {
+		return 0, false
+	}
+	curRaw := u.PendingRaw
+	curRec := u.PendingRecord
+	for i := 0; i < 4; i++ {
+		if curRec == nil {
+			raw, ok, err := s.getSystemSetting(ctx, u.PendingKey)
+			if err != nil || !ok {
+				return max2FAAttemptsPerToken, true
+			}
+			var parsed twoFAPendingRecord
+			if json.Unmarshal([]byte(raw), &parsed) != nil {
+				_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, u.PendingKey)
+				return max2FAAttemptsPerToken, true
+			}
+			curRaw = raw
+			curRec = &parsed
+		}
+		nextAttempts := curRec.Attempts + 1
+		if nextAttempts >= max2FAAttemptsPerToken {
+			_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, u.PendingKey)
+			return nextAttempts, true
+		}
+		nextRec := twoFAPendingRecord{
+			Username:  curRec.Username,
+			ExpiresAt: curRec.ExpiresAt,
+			Attempts:  nextAttempts,
+		}
+		nextBytes, err := json.Marshal(nextRec)
+		if err != nil {
+			return nextAttempts, false
+		}
+		res, err := s.Store.DB.ExecContext(ctx,
+			`UPDATE system_settings SET value = ? WHERE key = ? AND value = ?`,
+			string(nextBytes), u.PendingKey, curRaw,
+		)
+		if err != nil {
+			return nextAttempts, false
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			u.PendingRaw = string(nextBytes)
+			u.PendingRecord = &nextRec
+			return nextAttempts, false
+		}
+		curRec = nil
+	}
+	return max2FAAttemptsPerToken, true
+}
+
+func (s *Service) record2FAFailure(ctx context.Context, req *rpc.Request, u *resolved2FAUser, username, reason string) bool {
+	if s.Store == nil || s.Store.DB == nil {
+		return false
+	}
+	ip := twoFAClientIP(req)
+	uname := strings.TrimSpace(username)
+	if u != nil && u.Username != "" {
+		uname = u.Username
+	}
+	attempts, tokenLocked := s.incrementPending2FAAttempts(ctx, u)
+	prevIP, prevUser, _ := s.countRecent2FAFailures(ctx, ip, uname)
+	locked := tokenLocked ||
+		(uname != "" && prevUser+1 >= max2FAUserFailures) ||
+		(ip != "" && prevIP+1 >= max2FAIPFailures)
+	if locked && u != nil && u.PendingKey != "" {
+		_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, u.PendingKey)
+	}
+	kind := "2fa_fail"
+	if locked {
+		kind = "2fa_locked"
+	}
+	detail := fmt.Sprintf("reason=%s attempts=%d user_failures=%d", reason, attempts, prevUser+1)
+	nowStr := time.Now().UTC().Format("2006-01-02 15:04:05")
+	_, _ = s.Store.DB.ExecContext(ctx, `
+		INSERT INTO security_events (at, ip, kind, path, username, detail, actor)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, nowStr, ip, kind, "/api/2fa", uname, detail, "")
+	return locked
 }
 
 func (s *Service) resolve2FAUser(req *rpc.Request, twoFactorToken, username, password string) (*resolved2FAUser, error) {
@@ -160,10 +304,19 @@ func (s *Service) resolve2FAUser(req *rpc.Request, twoFactorToken, username, pas
 		return nil, err
 	}
 	ctx := reqContext(req)
+	ip := twoFAClientIP(req)
 	tok := strings.TrimSpace(twoFactorToken)
 	uname := strings.TrimSpace(username)
 	pendingKey := ""
+	var pendingRec *twoFAPendingRecord
+	pendingRaw := ""
 	verifiedByToken := false
+
+	if limited, err := s.is2FARateLimited(ctx, ip, ""); err != nil {
+		return nil, internalError(err)
+	} else if limited {
+		return nil, twoFARateLimitError()
+	}
 
 	if tok != "" {
 		key := "2fa_pending:" + tok
@@ -172,68 +325,109 @@ func (s *Service) resolve2FAUser(req *rpc.Request, twoFactorToken, username, pas
 			return nil, internalError(err)
 		}
 		if !ok || strings.TrimSpace(raw) == "" {
+			if s.record2FAFailure(ctx, req, nil, uname, "unknown_or_expired_token") {
+				return nil, twoFARateLimitError()
+			}
 			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
 		}
-		var pending struct {
-			Username  string `json:"username"`
-			ExpiresAt string `json:"expires_at"`
-		}
-		if err := json.Unmarshal([]byte(raw), &pending); err == nil && strings.TrimSpace(pending.Username) != "" {
-			if strings.TrimSpace(pending.ExpiresAt) != "" {
-				exp, parseErr := time.Parse(time.RFC3339, pending.ExpiresAt)
-				if parseErr != nil || !exp.After(time.Now().UTC()) {
-					_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, key)
-					return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
-				}
+		var pending twoFAPendingRecord
+		if err := json.Unmarshal([]byte(raw), &pending); err != nil ||
+			strings.TrimSpace(pending.Username) == "" ||
+			strings.TrimSpace(pending.ExpiresAt) == "" {
+			_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, key)
+			if s.record2FAFailure(ctx, req, nil, uname, "malformed_token") {
+				return nil, twoFARateLimitError()
 			}
-			uname = strings.TrimSpace(pending.Username)
-		} else {
-			uname = strings.TrimSpace(raw)
+			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
 		}
+		exp, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(pending.ExpiresAt))
+		if parseErr != nil || !exp.After(time.Now().UTC()) {
+			_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, key)
+			if s.record2FAFailure(ctx, req, nil, strings.TrimSpace(pending.Username), "expired_token") {
+				return nil, twoFARateLimitError()
+			}
+			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
+		}
+		if pending.Attempts >= max2FAAttemptsPerToken {
+			_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, key)
+			return nil, twoFARateLimitError()
+		}
+		uname = strings.TrimSpace(pending.Username)
 		pendingKey = key
+		pendingRec = &pending
+		pendingRaw = raw
 		verifiedByToken = true
 	} else if uname == "" || password == "" {
+		if s.record2FAFailure(ctx, req, nil, uname, "missing_credentials") {
+			return nil, twoFARateLimitError()
+		}
 		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
+	}
+
+	if limited, err := s.is2FARateLimited(ctx, ip, uname); err != nil {
+		return nil, internalError(err)
+	} else if limited {
+		return nil, twoFARateLimitError()
 	}
 
 	var u resolved2FAUser
 	var passwordHash string
 	var isActive int
 	err := s.Store.DB.QueryRowContext(ctx,
-		`SELECT username, COALESCE(email, ''), COALESCE(nickname, ''), COALESCE(avatar_url, ''), role, password_hash, COALESCE(totp_secret, ''), COALESCE(totp_enabled, 0), COALESCE(recovery_codes, '[]'), COALESCE(is_active, 1) FROM users WHERE username = ?`,
+		`SELECT rowid, username, COALESCE(email, ''), COALESCE(nickname, ''), COALESCE(avatar_url, ''), role, password_hash, COALESCE(totp_secret, ''), COALESCE(totp_enabled, 0), COALESCE(recovery_codes, '[]'), COALESCE(is_active, 1) FROM users WHERE username = ?`,
 		uname,
-	).Scan(&u.Username, &u.Email, &u.Nickname, &u.AvatarURL, &u.Role, &passwordHash, &u.TotpSecret, &u.TotpEnabled, &u.RecoveryJSON, &isActive)
+	).Scan(&u.UserID, &u.Username, &u.Email, &u.Nickname, &u.AvatarURL, &u.Role, &passwordHash, &u.TotpSecret, &u.TotpEnabled, &u.RecoveryJSON, &isActive)
 	if err == sql.ErrNoRows || isActive == 0 {
+		if pendingKey != "" {
+			_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, pendingKey)
+		}
+		if s.record2FAFailure(ctx, req, nil, uname, "unknown_or_inactive_user") {
+			return nil, twoFARateLimitError()
+		}
 		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
 	}
 	if err != nil {
 		return nil, internalError(err)
 	}
+	u.PendingKey = pendingKey
+	u.PendingRecord = pendingRec
+	u.PendingRaw = pendingRaw
 	if !verifiedByToken || password != "" {
 		if ok := auth.VerifyPassword(passwordHash, password); !ok {
+			if s.record2FAFailure(ctx, req, &u, u.Username, "invalid_password") {
+				return nil, twoFARateLimitError()
+			}
 			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid credentials"})
 		}
 	}
 	if u.TotpEnabled == 0 {
 		return nil, rpc.NewStatusError(400, map[string]any{"error": "2FA is not enabled for this user"})
 	}
-	u.PendingKey = pendingKey
 	return &u, nil
 }
 
 func (s *Service) issue2FASessionResponse(req *rpc.Request, u *resolved2FAUser) (map[string]any, error) {
-	ctx := reqContext(req)
-	if u.PendingKey != "" && s.Store != nil && s.Store.DB != nil {
-		_, _ = s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, u.PendingKey)
-	}
-	mgr := s.AuthMgr
-	if mgr == nil && s.Store != nil && s.Store.DB != nil {
-		mgr = auth.NewManager(s.Store.DB)
-	}
-	if mgr == nil {
+	if s.AuthMgr == nil {
 		return nil, internalError(fmt.Errorf("auth manager is not initialized"))
 	}
-	sess, err := mgr.CreateSession(ctx, u.UserID, u.Username, u.Role)
+	ctx := reqContext(req)
+	if u.PendingKey != "" {
+		if err := s.requireDB(); err != nil {
+			return nil, err
+		}
+		res, err := s.Store.DB.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, u.PendingKey)
+		if err != nil {
+			return nil, internalError(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, internalError(err)
+		}
+		if n == 0 {
+			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
+		}
+	}
+	sess, err := s.AuthMgr.CreateSession(ctx, u.UserID, u.Username, u.Role)
 	if err != nil {
 		return nil, internalError(err)
 	}
@@ -277,6 +471,9 @@ func (s *Service) handlePublic2FARecoveryLogin(req *rpc.Request) (any, error) {
 	var codes []string
 	_ = json.Unmarshal([]byte(u.RecoveryJSON), &codes)
 	if len(codes) == 0 {
+		if s.record2FAFailure(ctx, req, u, u.Username, "invalid_recovery_code") {
+			return nil, twoFARateLimitError()
+		}
 		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid recovery code"})
 	}
 	matchedIdx := -1
@@ -287,15 +484,55 @@ func (s *Service) handlePublic2FARecoveryLogin(req *rpc.Request) (any, error) {
 		}
 	}
 	if matchedIdx < 0 {
+		if s.record2FAFailure(ctx, req, u, u.Username, "invalid_recovery_code") {
+			return nil, twoFARateLimitError()
+		}
 		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid recovery code"})
 	}
-	updated := append(codes[:matchedIdx], codes[matchedIdx+1:]...)
+	if s.AuthMgr == nil {
+		return nil, internalError(fmt.Errorf("auth manager is not initialized"))
+	}
+	updated := make([]string, 0, len(codes)-1)
+	updated = append(updated, codes[:matchedIdx]...)
+	updated = append(updated, codes[matchedIdx+1:]...)
 	b, _ := json.Marshal(updated)
-	if _, err := s.Store.DB.ExecContext(ctx, `UPDATE users SET recovery_codes = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, string(b), u.Username); err != nil {
+
+	tx, err := s.Store.DB.BeginTx(ctx, nil)
+	if err != nil {
 		return nil, internalError(err)
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	if u.PendingKey != "" {
+		delRes, err := tx.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, u.PendingKey)
+		if err != nil {
+			return nil, internalError(err)
+		}
+		if n, _ := delRes.RowsAffected(); n == 0 {
+			return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid or expired 2FA token"})
+		}
+	}
+	updRes, err := tx.ExecContext(ctx,
+		`UPDATE users SET recovery_codes = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ? AND recovery_codes = ?`,
+		string(b), u.Username, u.RecoveryJSON,
+	)
+	if err != nil {
+		return nil, internalError(err)
+	}
+	if n, _ := updRes.RowsAffected(); n == 0 {
+		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid recovery code"})
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, internalError(err)
+	}
+	// Pending token has been atomically consumed in the transaction above.
+	u.PendingKey = ""
+	resp, err := s.issue2FASessionResponse(req, u)
+	if err != nil {
+		return nil, err
+	}
 	_ = s.setSystemSetting(ctx, "2fa_recovery_last", u.Username)
-	return s.issue2FASessionResponse(req, u)
+	return resp, nil
 }
 
 func (s *Service) handlePublic2FACodeLogin(req *rpc.Request) (any, error) {
@@ -319,11 +556,19 @@ func (s *Service) handlePublic2FACodeLogin(req *rpc.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx := reqContext(req)
 	if strings.TrimSpace(u.TotpSecret) == "" || !verifyTOTPCode(u.TotpSecret, code, time.Now()) {
+		if s.record2FAFailure(ctx, req, u, u.Username, "invalid_totp_code") {
+			return nil, twoFARateLimitError()
+		}
 		return nil, rpc.NewStatusError(401, map[string]any{"error": "invalid 2FA code"})
 	}
-	_ = s.setSystemSetting(reqContext(req), "2fa_login_last", u.Username)
-	return s.issue2FASessionResponse(req, u)
+	resp, err := s.issue2FASessionResponse(req, u)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.setSystemSetting(ctx, "2fa_login_last", u.Username)
+	return resp, nil
 }
 
 func (s *Service) handlePublicPanelConfig(req *rpc.Request) (any, error) {

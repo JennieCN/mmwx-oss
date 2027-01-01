@@ -341,10 +341,12 @@ export function renderLogin(container, ctx = {}) {
       if (requiresTwoFactor(data)) {
         // 2FA 未完成前绝不写入 client.token，防止刷新绕过两步验证
         disposed = true;
+        const twoFactorToken = typeof data.two_factor_token === 'string' ? data.two_factor_token : '';
         const twofaParams = {
-          twoFactorToken: data.two_factor_token || '',
+          twoFactorToken,
           username: checked.values.username,
-          password: checked.values.password,
+          // 有 two_factor_token 时不再携带明文密码；仅对未下发 token 的旧后端做降级兼容
+          ...(twoFactorToken ? {} : { password: checked.values.password }),
           loginResult: data,
         };
         if (typeof onRequireTwoFA === 'function') {

@@ -518,6 +518,9 @@ func (s *Service) handleUserPostProfile(req *rpc.Request) (any, error) {
 	if err := requireSession(req); err != nil {
 		return nil, err
 	}
+	if err := s.requireDB(); err != nil {
+		return nil, err
+	}
 	var body struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
@@ -560,6 +563,9 @@ func (s *Service) handleUserPostProfile(req *rpc.Request) (any, error) {
 
 func (s *Service) handleUserPutProfile(req *rpc.Request) (any, error) {
 	if err := requireSession(req); err != nil {
+		return nil, err
+	}
+	if err := s.requireDB(); err != nil {
 		return nil, err
 	}
 	var body struct {

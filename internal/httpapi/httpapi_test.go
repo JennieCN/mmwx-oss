@@ -7,17 +7,24 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"mmwx-oss/internal/auth"
 	"mmwx-oss/internal/config"
+	"mmwx-oss/internal/ops"
 	"mmwx-oss/internal/rpc"
 	"mmwx-oss/internal/securechan"
 	"mmwx-oss/internal/storage"
@@ -519,5 +526,140 @@ func TestLoginEnforces2FAChallenge(t *testing.T) {
 	}
 	if sessCount != 0 {
 		t.Fatalf("expected 0 live sessions before 2fa completion, got %d", sessCount)
+	}
+
+	// Misconfigured 2FA (totp_enabled=1, empty totp_secret) must fail closed (403), never bypass 2FA.
+	if _, err := apiSrv.db.Exec(`UPDATE users SET totp_secret = '' WHERE username = 'twofaadmin'`); err != nil {
+		t.Fatalf("clear totp_secret: %v", err)
+	}
+	status, _, body = cli.callRPC(t, "/api/v3u", OpAuthLogin, map[string]any{
+		"username": "twofaadmin",
+		"password": "AdminPassword123!",
+	})
+	if status != http.StatusForbidden {
+		t.Fatalf("misconfigured 2fa expected 403, got %d (%s)", status, body)
+	}
+	if err := apiSrv.db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE username = 'twofaadmin'`).Scan(&sessCount); err != nil {
+		t.Fatalf("count sessions after misconfigured 2fa: %v", err)
+	}
+	if sessCount != 0 {
+		t.Fatalf("expected 0 live sessions after misconfigured 2fa, got %d", sessCount)
+	}
+}
+
+func computeTestTOTP(secret string) string {
+	norm := strings.ToUpper(strings.TrimRight(secret, "="))
+	if pad := len(norm) % 8; pad != 0 {
+		norm += strings.Repeat("=", 8-pad)
+	}
+	key, _ := base32.StdEncoding.DecodeString(norm)
+	var msg [8]byte
+	binary.BigEndian.PutUint64(msg[:], uint64(time.Now().Unix()/30))
+	mac := hmac.New(sha1.New, key)
+	mac.Write(msg[:])
+	sum := mac.Sum(nil)
+	off := sum[len(sum)-1] & 0x0f
+	bin := (int(sum[off]&0x7f) << 24) |
+		(int(sum[off+1]&0xff) << 16) |
+		(int(sum[off+2]&0xff) << 8) |
+		int(sum[off+3]&0xff)
+	return fmt.Sprintf("%06d", bin%1000000)
+}
+
+func TestLogin2FAFullRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store, err := storage.Open(ctx, config.DefaultDatabaseConfig(t.TempDir()))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	scMgr, err := securechan.NewManager(nil, nil)
+	if err != nil {
+		t.Fatalf("securechan.NewManager: %v", err)
+	}
+	authMgr := auth.NewManager(store.DB)
+	reg := rpc.NewRegistry()
+	// Match cmd/mmwx-oss/main.go registration order: ops first, then httpapi.NewServer.
+	ops.RegisterAllWithStore(store, reg, ops.Options{
+		SubscribesDir: t.TempDir(),
+		AuthMgr:       authMgr,
+	})
+	apiSrv := NewServer(store.DB, "sqlite", scMgr, authMgr, reg)
+
+	ts := httptest.NewServer(apiSrv.Handler())
+	t.Cleanup(ts.Close)
+	cli := &testClient{srv: ts, scMgr: scMgr}
+	cli.handshake(t)
+
+	status, _, _ := cli.callRPC(t, "/api/v3u", OpSetupCreateAdmin, map[string]any{
+		"username": "twofaroundtrip",
+		"password": "AdminPassword123!",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create admin failed: %d", status)
+	}
+	const secret = "JBSWY3DPEHPK3PXP"
+	if _, err := store.DB.Exec(`UPDATE users SET totp_enabled = 1, totp_secret = ? WHERE username = 'twofaroundtrip'`, secret); err != nil {
+		t.Fatalf("enable 2fa: %v", err)
+	}
+
+	// Step 1: Login returns 2FA challenge with two_factor_token and no session token.
+	status, _, body := cli.callRPC(t, "/api/v3u", OpAuthLogin, map[string]any{
+		"username": "twofaroundtrip",
+		"password": "AdminPassword123!",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("login expected 200, got %d (%s)", status, body)
+	}
+	var loginResp struct {
+		Token          string `json:"token"`
+		Requires2FA    bool   `json:"requires_2fa"`
+		TwoFactorToken string `json:"two_factor_token"`
+	}
+	if err := json.Unmarshal(body, &loginResp); err != nil {
+		t.Fatalf("unmarshal login: %v", err)
+	}
+	if !loginResp.Requires2FA || loginResp.TwoFactorToken == "" || loginResp.Token != "" {
+		t.Fatalf("unexpected login challenge response: %+v", loginResp)
+	}
+
+	// Step 2: Complete 2FA via public TOTP op (e267e7b0d144409f) over /api/v3u.
+	status, _, body = cli.callRPC(t, "/api/v3u", "e267e7b0d144409f", map[string]any{
+		"two_factor_token": loginResp.TwoFactorToken,
+		"code":             computeTestTOTP(secret),
+	})
+	if status != http.StatusOK {
+		t.Fatalf("2fa verify expected 200, got %d (%s)", status, body)
+	}
+	var verifyResp struct {
+		Token   string `json:"token"`
+		IsAdmin bool   `json:"is_admin"`
+	}
+	if err := json.Unmarshal(body, &verifyResp); err != nil {
+		t.Fatalf("unmarshal 2fa verify: %v", err)
+	}
+	if len(verifyResp.Token) < 32 || !verifyResp.IsAdmin {
+		t.Fatalf("expected live admin session token from 2fa verify, got %+v", verifyResp)
+	}
+
+	// Step 3: Returned token MUST authenticate against the shared httpapi.Server authMgr.
+	cli.token = verifyResp.Token
+	status, _, body = cli.callRPC(t, "/api/v3u", OpUserNodes, nil)
+	if status != http.StatusOK {
+		t.Fatalf("authenticated OpUserNodes after 2fa expected 200, got %d (%s)", status, body)
+	}
+
+	// Step 4: Replaying the consumed two_factor_token MUST fail with 401.
+	cli.token = ""
+	status, _, body = cli.callRPC(t, "/api/v3u", "e267e7b0d144409f", map[string]any{
+		"two_factor_token": loginResp.TwoFactorToken,
+		"code":             computeTestTOTP(secret),
+	})
+	if status != http.StatusUnauthorized {
+		t.Fatalf("replayed two_factor_token expected 401, got %d (%s)", status, body)
 	}
 }

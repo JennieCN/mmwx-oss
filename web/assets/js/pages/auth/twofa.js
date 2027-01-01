@@ -188,7 +188,7 @@ export function renderTwoFA(container, ctx = {}) {
     let payload = {
       two_factor_token: twoFactorToken,
       ...(username ? { username } : {}),
-      ...(pendingPassword ? { password: pendingPassword } : {}),
+      ...(!twoFactorToken && pendingPassword ? { password: pendingPassword } : {}),
     };
 
     if (mode === 'code') {

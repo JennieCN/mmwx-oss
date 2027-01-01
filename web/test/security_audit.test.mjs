@@ -92,6 +92,7 @@ test('isAuthExpiredError distinguishes session expiry 401 from wrong-password 40
   assert.equal(isAuthExpiredError({ httpStatus: 401, message: 'invalid password' }), false);
   assert.equal(isAuthExpiredError({ httpStatus: 401, message: 'invalid credentials' }), false);
   assert.equal(isAuthExpiredError({ httpStatus: 401, message: 'invalid 2FA code' }), false);
+  assert.equal(isAuthExpiredError({ httpStatus: 401, message: 'invalid or expired 2FA token' }), false);
   assert.equal(isAuthExpiredError({ httpStatus: 401, message: 'invalid recovery code' }), false);
   assert.equal(isAuthExpiredError({ httpStatus: 403, message: 'forbidden' }), false);
   assert.equal(isAuthExpiredError(null), false);

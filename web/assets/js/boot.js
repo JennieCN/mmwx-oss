@@ -18,6 +18,7 @@ const OP_USER_OVERVIEW = '33eec771d7c4427d';
 const appEl = document.getElementById('app');
 let unhandledRejectionBound = false;
 let activeUnauthorizedHandler = null;
+let activeRouter = null;
 
 async function resolveSetupState(client) {
   await client.ensureSession();
@@ -48,6 +49,10 @@ async function hydrateAndValidateUser(client) {
 }
 
 async function boot() {
+  if (activeRouter) {
+    activeRouter.destroy();
+    activeRouter = null;
+  }
   const client = installClientRecovery(new MMClient());
   let needsSetup = false;
   let router = null;
@@ -100,6 +105,7 @@ async function boot() {
       onAuthComplete,
       onUnauthorized: handleUnauthorized,
     });
+    activeRouter = router;
 
     if (typeof window !== 'undefined') {
       activeUnauthorizedHandler = handleUnauthorized;
@@ -119,6 +125,10 @@ async function boot() {
 
     await router.start();
   } catch (err) {
+    if (activeRouter) {
+      activeRouter.destroy();
+      activeRouter = null;
+    }
     const msg = String(err && err.message ? err.message : err);
     appEl.innerHTML = `
       <div class="boot-loading" style="flex-direction:column;gap:12px;color:#fca5a5;">

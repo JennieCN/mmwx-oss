@@ -68,7 +68,7 @@ export function dismissAllModals() {
   }
 }
 
-const CREDENTIAL_401_RE = /(invalid\s+(current\s+)?password|invalid\s+credentials|invalid\s+(2fa|totp|recovery)|wrong\s+password|密码错误|验证码错误|恢复码无效)/i;
+const CREDENTIAL_401_RE = /(invalid\s+(current\s+)?password|invalid\s+credentials|invalid(\s+or\s+expired)?\s+(2fa|totp|recovery)|wrong\s+password|密码错误|验证码错误|恢复码无效)/i;
 
 export function isAuthExpiredError(err) {
   if (!err || Number(err.httpStatus) !== 401) return false;

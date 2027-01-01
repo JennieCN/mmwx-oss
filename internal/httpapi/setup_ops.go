@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -138,8 +139,14 @@ func (s *Server) opAuthLogin(req *rpc.Request) (any, error) {
 		_ = s.authMgr.DeleteSession(req.Context, sess.Token)
 		return nil, err
 	}
-	if totpEnabled != 0 && strings.TrimSpace(totpSecret) != "" {
+	if totpEnabled != 0 {
 		_ = s.authMgr.DeleteSession(req.Context, sess.Token)
+		if strings.TrimSpace(totpSecret) == "" {
+			return nil, rpc.NewStatusError(http.StatusForbidden, map[string]any{
+				"error": "2FA is misconfigured for this account",
+			})
+		}
+		s.pruneExpired2FAPending(req.Context)
 		twoFactorToken, err := auth.GenerateToken()
 		if err != nil {
 			return nil, err
@@ -147,6 +154,7 @@ func (s *Server) opAuthLogin(req *rpc.Request) (any, error) {
 		pendingVal, err := json.Marshal(map[string]any{
 			"username":   user.Username,
 			"expires_at": time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+			"attempts":   0,
 		})
 		if err != nil {
 			return nil, err
@@ -174,6 +182,40 @@ func (s *Server) opAuthLogin(req *rpc.Request) (any, error) {
 		"role":       user.Role,
 		"is_admin":   user.Role == "admin",
 	}, nil
+}
+
+// pruneExpired2FAPending opportunistically deletes expired or malformed 2fa_pending:* entries
+// (bounded to 50 rows per login) so abandoned 2FA challenges do not accumulate unboundedly.
+func (s *Server) pruneExpired2FAPending(ctx context.Context) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT key, value FROM system_settings WHERE key LIKE '2fa_pending:%' LIMIT 50`,
+	)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	var expiredKeys []string
+	for rows.Next() {
+		var k, v string
+		if scanErr := rows.Scan(&k, &v); scanErr != nil {
+			continue
+		}
+		var pending struct {
+			ExpiresAt string `json:"expires_at"`
+		}
+		if json.Unmarshal([]byte(v), &pending) != nil || strings.TrimSpace(pending.ExpiresAt) == "" {
+			expiredKeys = append(expiredKeys, k)
+			continue
+		}
+		exp, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(pending.ExpiresAt))
+		if parseErr != nil || !exp.After(now) {
+			expiredKeys = append(expiredKeys, k)
+		}
+	}
+	_ = rows.Close()
+	for _, k := range expiredKeys {
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM system_settings WHERE key = ?`, k)
+	}
 }
 
 type nodeItem struct {

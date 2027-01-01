@@ -6,14 +6,32 @@ import (
 	"crypto/sha1"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"mmwx-oss/internal/auth"
 	"mmwx-oss/internal/rpc"
 )
+
+func seedPending2FAToken(t *testing.T, svc *Service, ctx context.Context, tok, username string, ttl time.Duration) {
+	t.Helper()
+	val, err := json.Marshal(map[string]any{
+		"username":   username,
+		"expires_at": time.Now().UTC().Add(ttl).Format(time.RFC3339),
+		"attempts":   0,
+	})
+	if err != nil {
+		t.Fatalf("marshal pending 2fa token: %v", err)
+	}
+	if err := svc.setSystemSetting(ctx, "2fa_pending:"+tok, string(val)); err != nil {
+		t.Fatalf("seed pending 2fa token: %v", err)
+	}
+}
 
 func testTOTPNow(secret string) string {
 	norm := strings.ToUpper(strings.TrimRight(secret, "="))
@@ -142,7 +160,17 @@ func TestUserPanelLongtail(t *testing.T) {
 		t.Fatal("expected unknown 2fa token on recovery login to fail")
 	}
 
-	_ = svc.setSystemSetting(ctx, "2fa_pending:tok-alice-code", "alice")
+	// Legacy raw-string or blank expires_at pending tokens must be rejected (401)
+	_ = svc.setSystemSetting(ctx, "2fa_pending:tok-legacy-raw", "alice")
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-legacy-raw", "code": totpCode}, nil); err == nil {
+		t.Fatal("expected raw non-JSON 2fa pending token to fail")
+	}
+	_ = svc.setSystemSetting(ctx, "2fa_pending:tok-no-exp", `{"username":"alice","expires_at":""}`)
+	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-no-exp", "code": totpCode}, nil); err == nil {
+		t.Fatal("expected blank expires_at 2fa pending token to fail")
+	}
+
+	seedPending2FAToken(t, svc, ctx, "tok-alice-code", "alice", 5*time.Minute)
 	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-alice-code", "code": "000000"}, nil); err == nil {
 		t.Fatal("expected invalid 2fa code to fail")
 	}
@@ -150,15 +178,19 @@ func TestUserPanelLongtail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid 2fa code login failed: %v", err)
 	}
-	if tok, _ := codeLoginRes.(map[string]any)["token"].(string); len(tok) < 32 {
+	codeTok, _ := codeLoginRes.(map[string]any)["token"].(string)
+	if len(codeTok) < 32 {
 		t.Fatalf("expected valid session token from 2fa code login, got %#v", codeLoginRes)
+	}
+	if sess, ok := svc.AuthMgr.ValidateToken(codeTok); !ok || sess.Username != "alice" || sess.UserID <= 0 {
+		t.Fatalf("2fa code login token must be live in svc.AuthMgr with valid UserID, got sess=%+v ok=%v", sess, ok)
 	}
 	// Pending token must be single-use
 	if _, err := callRPC(t, reg, rpc.ScopeUser, "e267e7b0d144409f", nil, map[string]any{"two_factor_token": "tok-alice-code", "code": totpCode}, nil); err == nil {
 		t.Fatal("expected replayed single-use 2fa pending token to fail")
 	}
 
-	_ = svc.setSystemSetting(ctx, "2fa_pending:tok-alice-rec", "alice")
+	seedPending2FAToken(t, svc, ctx, "tok-alice-rec", "alice", 5*time.Minute)
 	if _, err := callRPC(t, reg, rpc.ScopeUser, "d3667e1b9632610e", nil, map[string]any{"two_factor_token": "tok-alice-rec", "recovery_code": "WRONG"}, nil); err == nil {
 		t.Fatal("expected invalid recovery code to fail")
 	}
@@ -166,8 +198,12 @@ func TestUserPanelLongtail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid recovery code login failed: %v", err)
 	}
-	if tok, _ := recLoginRes.(map[string]any)["token"].(string); len(tok) < 32 {
+	recTok, _ := recLoginRes.(map[string]any)["token"].(string)
+	if len(recTok) < 32 {
 		t.Fatalf("expected valid session token from 2fa recovery login, got %#v", recLoginRes)
+	}
+	if sess, ok := svc.AuthMgr.ValidateToken(recTok); !ok || sess.Username != "alice" || sess.UserID <= 0 {
+		t.Fatalf("2fa recovery login token must be live in svc.AuthMgr with valid UserID, got sess=%+v ok=%v", sess, ok)
 	}
 	if _, err := callRPC(t, reg, rpc.ScopeUser, "f7177b055561206a", aliceSess, map[string]any{"password": "wrong"}, nil); err == nil {
 		t.Fatal("expected disable 2fa with wrong password to fail")
@@ -224,5 +260,168 @@ func TestUserPanelLongtail(t *testing.T) {
 		if _, err := callRPC(t, reg, rpc.ScopeUser, tc.op, aliceSess, tc.body, nil); err != nil {
 			t.Fatalf("user op %s failed: %v", tc.op, err)
 		}
+	}
+}
+
+func Test2FARateLimitAndAtomicConsumption(t *testing.T) {
+	store, reg, svc := setupTestEnv(t)
+	ctx := context.Background()
+
+	hash, err := auth.HashPassword("Pass123456!")
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	if _, err := store.DB.ExecContext(ctx,
+		`INSERT INTO users (username, password_hash, role, is_active, totp_enabled, totp_secret, recovery_codes) VALUES ('carol', ?, 'user', 1, 1, 'JBSWY3DPEHPK3PXP', '["REC-1111","REC-2222"]')`,
+		hash,
+	); err != nil {
+		t.Fatalf("seed carol: %v", err)
+	}
+
+	// 1. Concurrent pending-token & recovery-code double-spend must allow exactly 1 winner.
+	seedPending2FAToken(t, svc, ctx, "tok-race-rec-1", "carol", 5*time.Minute)
+	seedPending2FAToken(t, svc, ctx, "tok-race-rec-2", "carol", 5*time.Minute)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := 0
+	for i, tok := range []string{"tok-race-rec-1", "tok-race-rec-2"} {
+		wg.Add(1)
+		go func(idx int, pendingTok string) {
+			defer wg.Done()
+			h, _ := reg.Lookup(rpc.ScopeUser, "d3667e1b9632610e")
+			body, _ := json.Marshal(map[string]any{
+				"two_factor_token": pendingTok,
+				"recovery_code":    "REC-1111",
+			})
+			_, callErr := h(&rpc.Request{
+				Scope:    rpc.ScopeUser,
+				Opcode:   "d3667e1b9632610e",
+				Params:   body,
+				Context:  ctx,
+				ClientIP: fmt.Sprintf("198.51.100.%d", 10+idx),
+			})
+			if callErr == nil {
+				mu.Lock()
+				wins++
+				mu.Unlock()
+			}
+		}(i, tok)
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Fatalf("expected exactly 1 recovery-code winner under concurrency, got %d", wins)
+	}
+
+	// 1b. Concurrent same-pending-token TOTP race must also allow exactly 1 winner.
+	_, _ = store.DB.ExecContext(ctx, `DELETE FROM security_events WHERE username = 'carol'`)
+	seedPending2FAToken(t, svc, ctx, "tok-race-totp", "carol", 5*time.Minute)
+	totpWins := 0
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			h, _ := reg.Lookup(rpc.ScopeUser, "e267e7b0d144409f")
+			body, _ := json.Marshal(map[string]any{
+				"two_factor_token": "tok-race-totp",
+				"code":             testTOTPNow("JBSWY3DPEHPK3PXP"),
+			})
+			_, callErr := h(&rpc.Request{
+				Scope:    rpc.ScopeUser,
+				Opcode:   "e267e7b0d144409f",
+				Params:   body,
+				Context:  ctx,
+				ClientIP: fmt.Sprintf("198.51.100.%d", 30+idx),
+			})
+			if callErr == nil {
+				mu.Lock()
+				totpWins++
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if totpWins != 1 {
+		t.Fatalf("expected exactly 1 TOTP winner for shared pending token under concurrency, got %d", totpWins)
+	}
+
+	// Clear any failure rows from concurrency subtests before deterministic lockout check.
+	_, _ = store.DB.ExecContext(ctx, `DELETE FROM security_events WHERE username = 'carol'`)
+
+	// 2. Old (>15m) failure events do not count toward lockout.
+	oldTime := time.Now().UTC().Add(-20 * time.Minute).Format("2006-01-02 15:04:05")
+	for i := 0; i < 6; i++ {
+		_, _ = store.DB.ExecContext(ctx,
+			`INSERT INTO security_events (at, ip, kind, path, username, detail, actor) VALUES (?, '203.0.113.5', '2fa_fail', '/api/2fa', 'carol', 'old', '')`,
+			oldTime,
+		)
+	}
+
+	// 3. 5 consecutive invalid TOTP attempts invalidate pending token and lock with HTTP 429.
+	seedPending2FAToken(t, svc, ctx, "tok-brute", "carol", 5*time.Minute)
+	hCode, _ := reg.Lookup(rpc.ScopeUser, "e267e7b0d144409f")
+	for attempt := 1; attempt <= 5; attempt++ {
+		body, _ := json.Marshal(map[string]any{
+			"two_factor_token": "tok-brute",
+			"code":             "000000",
+		})
+		_, callErr := hCode(&rpc.Request{
+			Scope:    rpc.ScopeUser,
+			Opcode:   "e267e7b0d144409f",
+			Params:   body,
+			Context:  ctx,
+			ClientIP: "203.0.113.5",
+		})
+		var se *rpc.StatusError
+		if !errors.As(callErr, &se) {
+			t.Fatalf("attempt %d: expected StatusError, got %v", attempt, callErr)
+		}
+		wantStatus := 401
+		if attempt == 5 {
+			wantStatus = 429
+		}
+		if se.Status != wantStatus {
+			t.Fatalf("attempt %d: expected HTTP %d, got %d", attempt, wantStatus, se.Status)
+		}
+	}
+	// Pending token must have been deleted on attempt 5.
+	if _, ok, _ := svc.getSystemSetting(ctx, "2fa_pending:tok-brute"); ok {
+		t.Fatal("expected exhausted pending token to be deleted")
+	}
+
+	// Even with a fresh pending token and valid TOTP code, carol is locked out with HTTP 429.
+	seedPending2FAToken(t, svc, ctx, "tok-fresh-after-lock", "carol", 5*time.Minute)
+	validBody, _ := json.Marshal(map[string]any{
+		"two_factor_token": "tok-fresh-after-lock",
+		"code":             testTOTPNow("JBSWY3DPEHPK3PXP"),
+	})
+	_, lockErr := hCode(&rpc.Request{
+		Scope:    rpc.ScopeUser,
+		Opcode:   "e267e7b0d144409f",
+		Params:   validBody,
+		Context:  ctx,
+		ClientIP: "203.0.113.99", // Different IP still blocked by per-user lockout
+	})
+	var se *rpc.StatusError
+	if !errors.As(lockErr, &se) || se.Status != 429 {
+		t.Fatalf("expected HTTP 429 lockout even on fresh token/IP, got %v", lockErr)
+	}
+
+	// 4. Nil AuthMgr must fail loudly (500) instead of minting dead sessions.
+	svc.AuthMgr = nil
+	seedPending2FAToken(t, svc, ctx, "tok-nil-authmgr", "carol", 5*time.Minute)
+	_, _ = store.DB.ExecContext(ctx, `DELETE FROM security_events WHERE username = 'carol'`)
+	nilBody, _ := json.Marshal(map[string]any{
+		"two_factor_token": "tok-nil-authmgr",
+		"code":             testTOTPNow("JBSWY3DPEHPK3PXP"),
+	})
+	_, nilErr := hCode(&rpc.Request{
+		Scope:    rpc.ScopeUser,
+		Opcode:   "e267e7b0d144409f",
+		Params:   nilBody,
+		Context:  ctx,
+		ClientIP: "203.0.113.88",
+	})
+	if nilErr == nil {
+		t.Fatal("expected error when AuthMgr is nil")
 	}
 }

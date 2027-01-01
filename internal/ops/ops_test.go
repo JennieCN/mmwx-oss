@@ -43,7 +43,10 @@ func setupTestEnv(t *testing.T) (*storage.Store, *rpc.Registry, *Service) {
 	}
 
 	reg := rpc.NewRegistry()
-	svc := RegisterAllWithStore(store, reg, Options{SubscribesDir: filepath.Join(t.TempDir(), "subscribes")})
+	svc := RegisterAllWithStore(store, reg, Options{
+		SubscribesDir: filepath.Join(t.TempDir(), "subscribes"),
+		AuthMgr:       auth.NewManager(store.DB),
+	})
 	return store, reg, svc
 }
 
